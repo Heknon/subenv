@@ -1,0 +1,130 @@
+"""Pure logic: import names, prefixes, TOML writing, private sets and naming."""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from helpers import write_dist_info, write_tree
+from subenv.errors import SubenvError
+from subenv.lockfile import Lock, LockedPackage
+from subenv.names import import_prefixes, minimal_prefixes, normalize, overlaps, requirement_name, scan_site
+from subenv.plan import assign_names, check_collisions, make_plan
+from subenv.sources import RealmSpec
+from subenv.tomlw import dumps
+from subenv_runtime._registry import PrefixIndex
+
+
+def test_names():
+    assert normalize("Foo_Bar.baz") == "foo-bar-baz"
+    assert requirement_name("Legacy_SDK[extra]>=3 ; python_version>'3'") == "legacy-sdk"
+    assert overlaps("a", "a.b") and overlaps("a.b", "a") and not overlaps("a.b", "a.c") and not overlaps("ab", "a")
+    assert minimal_prefixes({"a", "a.b", "c.d", "c.d.e"}) == {"a", "c.d"}
+
+
+def test_import_prefixes(tmp_path):
+    write_tree(tmp_path, {
+        "pkg/__init__.py": "", "pkg/sub.py": "", "mod.py": "",
+        "ns/portion/__init__.py": "", "ns/flat.py": "",
+        "_ext.cpython-313-x86_64-linux-gnu.so": "", "README.txt": "", "x.pth": "",
+    })
+    files = ["pkg/__init__.py", "pkg/sub.py", "mod.py", "ns/portion/__init__.py", "ns/flat.py",
+             "_ext.cpython-313-x86_64-linux-gnu.so", "README.txt", "x.pth", "../../bin/tool", "pkg-1.dist-info/RECORD"]
+    assert import_prefixes(tmp_path, files) == {"pkg", "mod", "ns.portion", "ns.flat", "_ext"}
+
+
+def test_scan_site(tmp_path):
+    write_tree(tmp_path, {"a/__init__.py": "", "a.pth": ""})
+    write_dist_info(tmp_path, "A-Pkg", "1.2", ["a/__init__.py", "a.pth"])
+    d = scan_site(tmp_path)["a-pkg"]
+    assert (d.version, d.prefixes, d.pth_files) == ("1.2", {"a"}, ["a.pth"])
+
+
+def test_prefix_index():
+    idx = PrefixIndex(["urllib3", "google.api_core"])
+    assert idx.match("urllib3") == "urllib3"
+    assert idx.match("urllib3.util.retry") == "urllib3"
+    assert idx.match("google.api_core.x") == "google.api_core"
+    assert idx.match("google") == ""
+    assert idx.match("google.protobuf") is None
+    assert idx.match("urllib") is None
+
+
+def test_tomlw_roundtrip():
+    doc = {
+        "project": {"name": "x", "dependencies": ["a>=1", "b", "c"]},
+        "tool": {"uv": {"package": False, "index": [{"name": "corp", "url": "../idx"}], "sources": {"p": {"path": "../p"}}},
+                 "subenv": {"realm": "r", "released": []}},
+    }
+    assert tomllib.loads(dumps(doc, "# header\n")) == doc
+
+
+def _dist(tmp_path, name, version, prefixes):
+    from subenv.names import InstalledDist
+
+    return InstalledDist(normalize(name), version, tmp_path / f"{name}.dist-info", prefixes=set(prefixes))
+
+
+def _lock(edges: dict[str, list[str]]) -> Lock:
+    return Lock([LockedPackage(n, "0", {"registry": "x"}, [(d, None) for d in deps]) for n, deps in edges.items()])
+
+
+def test_private_closure_and_naming(tmp_path):
+    spec = RealmSpec("old", ("old-sdk",))
+    lock = _lock({
+        "subenv-realm-old": ["old-sdk"],
+        "old-sdk": ["requests", "six", "extra-lib"],
+        "requests": ["urllib3", "idna"],
+        "urllib3": [], "idna": [], "six": [], "extra-lib": [],
+    })
+    staged = {n: _dist(tmp_path, n, v, [n.replace("-", "_")]) for n, v in {
+        "old-sdk": "3", "requests": "2.28", "urllib3": "1.26", "idna": "3.4", "six": "1.16", "extra-lib": "1",
+    }.items()}
+    main = {n: _dist(tmp_path, n, v, [n]) for n, v in {"requests": "2.28", "urllib3": "2.2", "idna": "3.4", "six": "1.16"}.items()}
+    plan = make_plan(spec, lock, staged, main)
+    assert plan.owners == ["old-sdk"]
+    assert plan.private == ["extra-lib", "old-sdk", "requests", "urllib3"]
+    assert plan.reasons["requests"] == "depends on private urllib3"
+    assert plan.shared == ["idna", "six"]
+    assign_names([plan], main)
+    assert plan.qualified == {"requests", "urllib3"}
+    assert plan.plain == ["extra-lib", "old-sdk"]
+    check_collisions([plan], main)
+
+
+def test_shared_realm_only_package_is_renamed_in_both(tmp_path):
+    plans = []
+    for realm in ("a", "b"):
+        spec = RealmSpec(realm, (f"own-{realm}",))
+        lock = _lock({f"subenv-realm-{realm}": [f"own-{realm}"], f"own-{realm}": ["common"], "common": []})
+        staged = {f"own-{realm}": _dist(tmp_path, f"own-{realm}", "1", [f"own_{realm}"]),
+                  "common": _dist(tmp_path, "common", "1", ["common"])}
+        plans.append(make_plan(spec, lock, staged, {}))
+    assign_names(plans, {})
+    assert [p.qualified for p in plans] == [{"common"}, {"common"}]
+
+
+def test_owner_collision(tmp_path):
+    spec = RealmSpec("r", ("thing",))
+    lock = _lock({"subenv-realm-r": ["thing"], "thing": []})
+    plan = make_plan(spec, lock, {"thing": _dist(tmp_path, "thing", "1", ["yaml"])}, {})
+    main = {"pyyaml": _dist(tmp_path, "pyyaml", "6", ["yaml"])}
+    assign_names([plan], main)
+    with pytest.raises(SubenvError, match="which main package pyyaml also provides"):
+        check_collisions([plan], main)
+
+
+def test_owner_installed_in_main(tmp_path):
+    spec = RealmSpec("r", ("thing",))
+    lock = _lock({"subenv-realm-r": ["thing"], "thing": []})
+    with pytest.raises(SubenvError, match="thing is installed in the main environment"):
+        make_plan(spec, lock, {"thing": _dist(tmp_path, "thing", "2", ["thing"])}, {"thing": _dist(tmp_path, "thing", "1", ["thing"])})
+
+
+def test_realm_spec_key():
+    assert RealmSpec("legacy-sdk", ("x",)).key == "legacy_sdk"
+    assert RealmSpec("3d.lib", ("x",)).key == "r_3d_lib"
+    with pytest.raises(SubenvError):
+        RealmSpec("bad name", ("x",)).validate()
