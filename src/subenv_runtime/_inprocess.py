@@ -12,8 +12,9 @@ from __future__ import annotations
 import builtins
 import os
 import sys
-from importlib.machinery import PathFinder
+from importlib.machinery import ExtensionFileLoader, PathFinder
 
+from ._names import qualify_module_objects
 from ._registry import REALM_ATTR, PrefixIndex, Realm, register_tier, synthetic_package
 
 _BUILTINS = builtins.__dict__
@@ -27,6 +28,12 @@ class RealmLoader:
         self._subenv_realm = realm
 
     def create_module(self, spec):
+        if isinstance(self._subenv_loader, ExtensionFileLoader):
+            from . import _native
+
+            hooks = _native.state(self._subenv_realm.registry)
+            if hooks is not None:
+                hooks.prepare_extension(spec.origin)
         create = getattr(self._subenv_loader, "create_module", None)
         return create(spec) if create is not None else None
 
@@ -37,6 +44,18 @@ class RealmLoader:
         d["__builtins__"] = realm.refresh_builtins()
         d[REALM_ATTR] = realm.name
         self._subenv_loader.exec_module(module)
+        if realm.qualified:
+            name = module.__spec__.name if module.__spec__ is not None else module.__name__
+            if name.startswith(realm.qualified_prefix):
+                plain = name[len(realm.qualified_prefix):]
+                # Single-phase extensions keep the name compiled into them ("numpy.core._simd").
+                if d.get("__name__") == plain:
+                    d["__name__"] = name
+                # Cython modules also register themselves under that name when it is free:
+                # main would then import the realm's copy.
+                if sys.modules.get(plain) is module:
+                    del sys.modules[plain]
+            qualify_module_objects(module, realm)
 
     def __getattr__(self, name):
         # get_source, get_data, get_resource_reader, is_package, ... come from the real loader.

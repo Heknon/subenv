@@ -73,19 +73,37 @@ Code in the main environment never goes through it. `importlib.import_module`,
 `importlib.util.find_spec`, `importlib.resources`, `importlib.metadata` and
 `logging.getLogger` are made realm-aware the first time a realm module runs.
 
+Compiled code imports through CPython's C API (`PyImport_ImportModule("numpy.core")`), which
+never sees `__import__`. On Linux (x86_64, aarch64), before a realm extension initializes,
+subenv loads it without running its init and points the slots its import table uses for the
+`PyImport_*` functions at wrappers in a small C helper. A wrapper looks up which file called
+it and resolves the name through that file's realm, the way Node resolves `require` relative
+to the requesting file. Only realm extensions are patched; main's code calls CPython
+directly. The helper is built against the stable ABI, so one build serves CPython 3.11 and
+later. Without a C compiler at install time it is skipped, and the smoke test then blocks
+realms that need it. `SUBENV_NO_C_HOOKS=1` turns the hooks off.
+
+Realm objects also get the names they are importable under. numpy sets
+`_reconstruct.__module__ = "numpy.core.multiarray"` by hand, a static C type takes its module
+from the name compiled into it, and Cython modules register themselves in `sys.modules` under
+that name. After each realm module runs, subenv renames such objects to
+`_subenv.<realm>.numpy...` and removes the stray registrations. `pickle` then finds the realm's
+objects, in this process or any other with the same realm, and main's `import numpy.random`
+never gets the realm's module.
+
 ## What runs in-process
 
 Renaming isolates everything Python knows by name: `sys.modules`, classes, module state.
 Two builds of one C extension loaded from different files keep separate C globals, and
-libraries that wheel repair bundled with a hashed name don't collide. What renaming cannot
-reach is state below Python, and imports made from C, which name a module bare and so
-always get main's copy. subenv detects these at sync time:
+libraries that wheel repair bundled with a hashed name don't collide. On Linux the C import
+hooks above route imports made from C too. What renaming cannot reach is state below
+Python. subenv detects these at sync time:
 
 | Works in-process | Detected and blocked |
 | --- | --- |
-| Pure-Python packages, renamed or not | Compiled code that imports a renamed package by name from C (Cython, pybind11, numpy's core, mypyc) |
-| Compiled packages main does not have (they keep their names) | Main and the realm shipping different files under one shared-library name (CUDA from `nvidia-*` wheels): the linker loads one per process |
-| Renamed compiled packages that only import themselves relatively | Renamed packages that load native code with `RTLD_GLOBAL` |
+| Pure-Python packages, renamed or not | Main and the realm shipping different files under one shared-library name (CUDA from `nvidia-*` wheels): the linker loads one per process |
+| Compiled packages main does not have (they keep their names) | Renamed packages that load native code with `RTLD_GLOBAL` |
+| Renamed compiled packages, including ones that import themselves by name from C (Cython, pybind11, numpy, mypyc), on Linux | The same C-level imports on macOS and Windows, or with the hooks off: they reach main's copy |
 | Namespace packages split between main and a realm | Packages that patch the standard library both copies share (gevent, eventlet), and anything listed in `singletons` |
 
 Checks run in two stages. **Plan** checks look at names and versions. **Installed** checks
@@ -95,8 +113,10 @@ main's copy, modules registered under main's names, and realm packages that fail
 A blocked realm makes `subenv sync` fail with the reasons. `isolation = "in-process"` forces
 it anyway and keeps the findings in the report.
 
-Example: a realm with numpy 1.26 next to main's numpy 2.x is blocked, because numpy's core
-imports `numpy.core._exceptions` by name from C and reaches main's numpy 2.x.
+Example: a realm with numpy 1.26 next to main's numpy 2.x runs in-process on Linux. The
+smoke test imports 240 realm modules with no leaks, and arrays from both versions compute,
+pickle and pass data to each other through the buffer protocol. On macOS and Windows it is
+blocked, because numpy's core imports `numpy.core._exceptions` by name from C.
 
 ## Boundaries
 
@@ -118,11 +138,15 @@ Other limits:
   `requests.packages.urllib3` aliases main's copy, and the smoke test reports it as a warning.
 - Names added to `builtins` after realm modules load reach them on the next realm import or
   after `subenv_runtime.refresh_builtins()`.
-- Warning filters by module name, `mock.patch("urllib3...")`, and pickles of renamed classes
-  see realm names, not main's.
+- Warning filters by module name and `mock.patch("urllib3...")` see realm names, not main's.
+  So does code in the realm that compares `__module__` with a plain string.
+- A pickle of a realm object loads only where the same realm is installed.
+- Objects a renamed package creates after its modules have run (numpy's dtype classes)
+  keep the name they were given, so they don't pickle by reference.
 - `python -S` skips `.pth` files, so realms are unavailable; `SUBENV_DISABLE=1` turns the
   hook off.
-- The shared-library check reads ELF files, so it runs on Linux only.
+- The shared-library check and the C import hooks read ELF files, so they run on Linux only.
+  The hooks need a 64-bit little-endian CPython on x86_64 or aarch64.
 
 ## Extending
 
@@ -145,7 +169,10 @@ fails with a clear error when an import map names a tier it doesn't have.
 ```sh
 uv sync
 uv run pytest                          # offline: local wheels and real uv
-SUBENV_NETWORK_TESTS=1 uv run pytest   # adds a real PyPI conflict (requests/urllib3)
+SUBENV_NETWORK_TESTS=1 uv run pytest   # adds real PyPI conflicts (requests/urllib3, numpy 1/2)
 ```
+
+`uv sync` compiles the C helper (`src/subenv_runtime/_chook.c`) in place, so a C compiler is
+needed for the hook tests.
 
 The runtime tests run against every CPython from 3.11 to 3.14 found on the machine.

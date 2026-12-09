@@ -19,11 +19,12 @@ subenv = "subenv.cli:main"
 dev = ["pytest>=8"]
 
 [build-system]
-requires = ["hatchling>=1.25"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/subenv", "src/subenv_runtime"]
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["subenv", "subenv.*", "subenv_runtime"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

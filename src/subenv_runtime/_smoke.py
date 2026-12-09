@@ -30,6 +30,29 @@ def _module_name(value):
     return None
 
 
+def _in_realm(module, realm, site):
+    return module.__dict__.get(REALM_ATTR) == realm.name or _under(getattr(module, "__file__", None), site)
+
+
+def _is_mains(value, target, realm, site):
+    """Whether ``value`` is the object main's module ``target`` holds, not just named after it.
+
+    Names alone mislead: C code creates some classes after the realm's names were qualified
+    (numpy's dtype classes still say ``numpy.dtypes``) though they are the realm's objects.
+    """
+    main = sys.modules.get(target)
+    if not isinstance(main, types.ModuleType) or _in_realm(main, realm, site):
+        return False
+    if isinstance(value, types.ModuleType):
+        return value is main
+    obj = main
+    for part in (getattr(value, "__qualname__", None) or getattr(value, "__name__", "")).split("."):
+        obj = getattr(obj, part, None)
+        if obj is None:
+            return False
+    return obj is value
+
+
 def _under(path, root):
     if not path:
         return False
@@ -105,7 +128,7 @@ def run(request):
         if not isinstance(module, types.ModuleType):
             continue
         real = getattr(module, "__name__", key)
-        in_realm = module.__dict__.get(REALM_ATTR) == realm.name or _under(getattr(module, "__file__", None), site)
+        in_realm = _in_realm(module, realm, site)
         if not in_realm:
             # e.g. requests.packages aliasing sys.modules["urllib3"] under its own name
             if plain_index.match(key) and main_copy(real):
@@ -118,7 +141,7 @@ def run(request):
             report["plain_loaded"].append(entry)
         for attr, value in list(vars(module).items()):
             target = _module_name(value)
-            if main_copy(target) and not (target == real and value is module):
+            if main_copy(target) and _is_mains(value, target, realm, site):
                 report["leaks"].append({"module": key, "attribute": attr, "refers_to": target})
     return report
 

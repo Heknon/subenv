@@ -25,10 +25,10 @@ def clean_env(**extra: str) -> dict[str, str]:
     return {**env, "UV_NO_PROGRESS": "1", **extra}
 
 
-def subenv(project: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+def subenv(project: Path, *args: str, check: bool = True, env: dict | None = None) -> subprocess.CompletedProcess:
     proc = subprocess.run(
         [sys.executable, "-m", "subenv", "--project", str(project), *args],
-        capture_output=True, text=True, env=clean_env(),
+        capture_output=True, text=True, env={**clean_env(), **(env or {})},
     )
     if check and proc.returncode != 0:
         raise AssertionError(f"subenv {' '.join(args)} exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
@@ -178,8 +178,7 @@ PyMODINIT_FUNC PyInit__core(void) {
 """
 
 
-@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cc"), reason="builds a Linux extension")
-def test_c_level_import_blocks_in_process(tmp_path):
+def native_project(tmp_path):
     project = make_project(tmp_path, ["fastdep>=2"], '\n[tool.subenv.realms.native]\nrequires = ["old-native"]\n')
     wheels = project / "wheels"
     so = compile_extension(LEAKY, "_core", tmp_path / "build")
@@ -189,8 +188,31 @@ def test_c_level_import_blocks_in_process(tmp_path):
                     tag=f"{tag}-{tag}-linux_x86_64", binary_files={f"fastdep/{so.name}": so.read_bytes()})
     build_wheel(wheels, "old-native", "1.0", {"old_native/__init__.py": "import fastdep\nVERSION = fastdep.VERSION\n"},
                 requires=["fastdep<2"])
+    return project
 
-    proc = subenv(project, "sync", check=False)
+
+linux_cc = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cc"), reason="builds a Linux extension")
+
+
+@linux_cc
+def test_c_level_import_resolves_through_realm(tmp_path):
+    project = native_project(tmp_path)
+    proc = subenv(project, "sync")
+    assert "realm native  tier: in-process" in proc.stdout
+    assert "blocked" not in proc.stdout
+    out = run(project, """
+        import fastdep, old_native, sys
+        realm = sys.modules["_subenv.native.fastdep"]
+        print(fastdep.VERSION, old_native.VERSION, realm._core.package is realm, fastdep._core.package is fastdep)
+    """)
+    assert out == "2.0 1.0 True True"
+
+
+@linux_cc
+def test_c_level_import_blocks_without_hooks(tmp_path):
+    project = native_project(tmp_path)
+    off = {"SUBENV_NO_C_HOOKS": "1"}
+    proc = subenv(project, "sync", check=False, env=off)
     assert proc.returncode == 1, proc.stdout
     assert "blocked  realm code bound to main's copy of a renamed package: _subenv.native.fastdep._core.package is main's fastdep" in proc.stdout
     assert "cannot run in-process" in proc.stdout
@@ -198,10 +220,9 @@ def test_c_level_import_blocks_in_process(tmp_path):
 
     pyproject = project / "pyproject.toml"
     pyproject.write_text(pyproject.read_text() + 'isolation = "in-process"\n')
-    forced = subenv(project, "sync")
+    forced = subenv(project, "sync", env=off)
     assert "realm native  tier: in-process" in forced.stdout
     assert "blocked" in forced.stdout  # the risk is still reported
-    assert run(project, "import fastdep, old_native; print(fastdep.VERSION, old_native.VERSION)") == "2.0 1.0"
 
 
 def test_declared_singleton_blocks(tmp_path):

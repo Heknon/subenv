@@ -259,29 +259,58 @@ NATIVE = """
 #include <Python.h>
 static int counter = 0;
 static PyObject *bump(PyObject *self, PyObject *args) {{ counter++; return PyLong_FromLong(counter * {mult}); }}
-static PyObject *import_dep(PyObject *self, PyObject *args) {{
-    PyObject *m = PyImport_ImportModuleLevel("dep", NULL, NULL, NULL, 0);
+static PyObject *version_of(PyObject *m) {{
     if (!m) return NULL;
     PyObject *v = PyObject_GetAttrString(m, "VERSION");
     Py_DECREF(m);
     return v;
 }}
+static PyObject *import_dep(PyObject *self, PyObject *args) {{
+    return version_of(PyImport_ImportModuleLevel("dep", NULL, NULL, NULL, 0));
+}}
+static PyObject *import_leaf(PyObject *self, PyObject *args) {{
+    return version_of(PyImport_ImportModule("dep"));
+}}
+static PyObject *get_dep(PyObject *self, PyObject *args) {{
+    PyObject *name = PyUnicode_FromString("dep");
+    PyObject *m = PyImport_GetModule(name);
+    Py_DECREF(name);
+    if (!m && !PyErr_Occurred()) Py_RETURN_NONE;
+    return version_of(m);
+}}
+static PyTypeObject Thing = {{
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "dep._speed.Thing",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_new = PyType_GenericNew,
+}};
 static PyMethodDef methods[] = {{
     {{"bump", bump, METH_NOARGS, NULL}},
     {{"import_dep", import_dep, METH_NOARGS, NULL}},
+    {{"import_leaf", import_leaf, METH_NOARGS, NULL}},
+    {{"get_dep", get_dep, METH_NOARGS, NULL}},
     {{NULL, NULL, 0, NULL}}
 }};
 static struct PyModuleDef def = {{PyModuleDef_HEAD_INIT, "_speed", NULL, -1, methods}};
 PyMODINIT_FUNC PyInit__speed(void) {{
     PyObject *m = PyModule_Create(&def);
+    if (!m || PyType_Ready(&Thing) < 0) return NULL;
+    Py_INCREF(&Thing);
+    PyModule_AddObject(m, "Thing", (PyObject *)&Thing);
     {extra}
     return m;
 }}
 """
 
+needs_cc = pytest.mark.skipif(not shutil.which("cc"), reason="needs a C compiler")
+needs_hooks = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="C import hooks are Linux-only")
 
-@pytest.mark.skipif(not shutil.which("cc"), reason="needs a C compiler")
-def test_self_contained_native_extensions_coexist(env, tmp_path):
+
+@needs_cc
+@needs_hooks
+@pytest.mark.parametrize("hooks", [True, False], ids=["hooks", "no-hooks"])
+def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
     map_path, main = env
     compile_extension(NATIVE.format(mult=2, extra=""), "_speed", main / "dep")
     realm_dep = map_path.parent / "realms" / "old" / "site" / "dep"
@@ -291,18 +320,53 @@ def test_self_contained_native_extensions_coexist(env, tmp_path):
         import dep._speed as main_speed, old_sdk
         realm_speed = __import__("_subenv.old_sdk.dep._speed", fromlist=["x"])
         print(main_speed.bump(), main_speed.bump(), realm_speed.bump(), realm_speed.__name__)
-        # A C-level import names "dep" bare and so reaches main's copy: the hazard the classifier must catch.
-        print(realm_speed.import_dep())
+        # C-level imports name "dep" bare; the hooks resolve them through the calling file's realm.
+        print(realm_speed.import_dep(), realm_speed.import_leaf(), realm_speed.get_dep())
+        print(main_speed.import_dep(), main_speed.import_leaf(), main_speed.get_dep())
         """,
-        map_path=map_path, main_site=main,
+        map_path=map_path, main_site=main, env={} if hooks else {"SUBENV_NO_C_HOOKS": "1"},
     )
     lines = proc.stdout.split("\n")
     assert lines[0] == "2 4 1 _subenv.old_sdk.dep._speed"
-    assert lines[1] == "2"
+    assert lines[1] == ("1 1 1" if hooks else "2 2 2")
+    assert lines[2] == "2 2 2"
 
 
-@pytest.mark.skipif(not shutil.which("cc"), reason="needs a C compiler")
-def test_smoke_detects_c_level_leak(env, tmp_path):
+@needs_cc
+@needs_hooks
+def test_realm_objects_pickle_under_qualified_names(env, tmp_path):
+    map_path, main = env
+    compile_extension(NATIVE.format(mult=2, extra=""), "_speed", main / "dep")
+    realm_dep = map_path.parent / "realms" / "old" / "site" / "dep"
+    compile_extension(NATIVE.format(mult=1, extra=""), "_speed", realm_dep)
+    # A hand-set public module name, as numpy's set_module does.
+    (realm_dep / "public.py").write_text("def helper():\n    return 1\nhelper.__module__ = 'dep'\n")
+    (realm_dep / "__init__.py").write_text((realm_dep / "__init__.py").read_text() + "from .public import helper\n")
+    proc = run_python(
+        """
+        import pickle, dep._speed as main_speed, old_sdk
+        r = __import__("_subenv.old_sdk.dep._speed", fromlist=["x"])
+        rdep = __import__("_subenv.old_sdk.dep", fromlist=["x"])
+        print(r.Thing.__module__, main_speed.Thing.__module__, r.Thing.__name__)
+        print(type(pickle.loads(pickle.dumps(r.Thing()))) is r.Thing)
+        print(type(pickle.loads(pickle.dumps(main_speed.Thing()))) is main_speed.Thing)
+        print(pickle.loads(pickle.dumps(rdep.helper)) is rdep.helper, rdep.helper.__module__)
+        """,
+        map_path=map_path, main_site=main,
+    )
+    assert proc.stdout.split("\n")[:4] == [
+        "_subenv.old_sdk.dep._speed dep._speed Thing",
+        "True",
+        "True",
+        "True _subenv.old_sdk.dep",
+    ]
+
+
+@needs_cc
+@pytest.mark.parametrize("hooks", [True, False], ids=["hooks", "no-hooks"])
+def test_smoke_reports_c_level_leak_only_without_hooks(env, tmp_path, hooks):
+    if hooks and not sys.platform.startswith("linux"):
+        pytest.skip("C import hooks are Linux-only")
     map_path, main = env
     realm_dep = map_path.parent / "realms" / "old" / "site" / "dep"
     leaky = 'PyObject *d = PyImport_ImportModuleLevel("dep.core", NULL, NULL, NULL, 0); if (d) { PyModule_AddObject(m, "core", d); }'
@@ -314,10 +378,14 @@ def test_smoke_detects_c_level_leak(env, tmp_path):
         import subenv_runtime._smoke as s, json
         print(json.dumps(s.run(json.load(open({str(request)!r})))))
         """,
-        map_path=map_path, main_site=main,
+        map_path=map_path, main_site=main, env={} if hooks else {"SUBENV_NO_C_HOOKS": "1"},
     )
     report = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert {"module": "_subenv.old_sdk.dep._speed", "attribute": "core", "refers_to": "dep"} in report["leaks"]
+    leak = {"module": "_subenv.old_sdk.dep._speed", "attribute": "core", "refers_to": "dep"}
+    if hooks:
+        assert report["leaks"] == [] and report["errors"] == []
+    else:
+        assert leak in report["leaks"]
 
 
 def test_smoke_clean_for_pure_realm(env, tmp_path):
@@ -334,3 +402,32 @@ def test_smoke_clean_for_pure_realm(env, tmp_path):
     report = json.loads(proc.stdout.strip().splitlines()[-1])
     assert report["leaks"] == [] and report["plain_loaded"] == [] and report["errors"] == []
     assert report["imported"] >= 6
+
+
+SELF_REGISTERING = """
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+static struct PyModuleDef def = {PyModuleDef_HEAD_INIT, "dep._reg", NULL, -1, NULL};
+PyMODINIT_FUNC PyInit__reg(void) {
+    PyObject *m = PyModule_Create(&def);
+    /* What Cython modules do: register under the compiled-in name when it is free. */
+    if (m && !PyDict_GetItemString(PyImport_GetModuleDict(), "dep._reg"))
+        PyDict_SetItemString(PyImport_GetModuleDict(), "dep._reg", m);
+    return m;
+}
+"""
+
+
+@needs_cc
+def test_extension_compiled_names_stay_in_realm(env, tmp_path):
+    map_path, main = env
+    compile_extension(SELF_REGISTERING, "_reg", map_path.parent / "realms" / "old" / "site" / "dep")
+    proc = run_python(
+        """
+        import sys, old_sdk
+        r = __import__("_subenv.old_sdk.dep._reg", fromlist=["x"])
+        print(r.__name__, "dep._reg" in sys.modules)
+        """,
+        map_path=map_path, main_site=main,
+    )
+    assert proc.stdout.strip() == "_subenv.old_sdk.dep._reg False"

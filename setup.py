@@ -1,0 +1,18 @@
+"""The C import-hook helper, built against the stable ABI so one binary serves CPython 3.11+.
+
+It is optional: without a C compiler subenv still installs, and realms run without C hooks.
+"""
+
+from setuptools import Extension, setup
+
+setup(
+    ext_modules=[
+        Extension(
+            "subenv_runtime._chook",
+            ["src/subenv_runtime/_chook.c"],
+            py_limited_api=True,
+            optional=True,
+        )
+    ],
+    options={"bdist_wheel": {"py_limited_api": "cp311"}},
+)
