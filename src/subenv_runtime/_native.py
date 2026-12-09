@@ -63,7 +63,8 @@ class _State:
             for site in {r.site, os.path.realpath(r.site)}:
                 self.sites.append((site + os.sep, r))
         self.patched_slots = 0
-        _chook.configure(self.resolve_level, self.resolve_leaf, self.resolve_get)
+        self.thread_keys: dict[str, str] = {}
+        _chook.configure(self.resolve_level, self.resolve_leaf, self.resolve_get, self.resolve_attr, self.resolve_realm)
 
     # --- resolvers called from C ---------------------------------------------------
     def realm_for(self, path):
@@ -94,6 +95,35 @@ class _State:
     def resolve_get(self, name, caller):
         r = self.realm_for(caller)
         return sys.modules.get((r.qualify(name) if r is not None else None) or name)
+
+    def resolve_realm(self, caller):
+        r = self.realm_for(caller)
+        if r is None:
+            return None
+        key = self.thread_keys.get(r.key)
+        if key is None:
+            key = self.thread_keys[r.key] = f"__subenv_realm__:{r.key}"  # one object, kept alive here
+        return key
+
+    def resolve_attr(self, path, caller):
+        """The object at dotted ``path``, importing modules along it as the caller's realm sees them."""
+        r = self.realm_for(caller)
+        parts = path.split(".")
+        obj = self._import(r, parts[0])
+        done = parts[0]
+        for part in parts[1:]:
+            done = f"{done}.{part}"
+            try:
+                obj = getattr(obj, part)
+            except AttributeError:
+                obj = self._import(r, done)
+        return obj
+
+    @staticmethod
+    def _import(realm, name):
+        target = (realm.qualify(name) if realm is not None else None) or name
+        _BUILTINS["__import__"](target)
+        return sys.modules[target]
 
     # --- patching ------------------------------------------------------------------
     def loaded_objects(self):

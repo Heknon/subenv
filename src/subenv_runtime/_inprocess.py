@@ -43,19 +43,37 @@ class RealmLoader:
         d = module.__dict__
         d["__builtins__"] = realm.refresh_builtins()
         d[REALM_ATTR] = realm.name
-        self._subenv_loader.exec_module(module)
+        try:
+            self._subenv_loader.exec_module(module)
+        except BaseException:
+            if realm.qualified:
+                self._compiled_names(module, realm)  # a failed import must not leave aliases behind
+            raise
         if realm.qualified:
-            name = module.__spec__.name if module.__spec__ is not None else module.__name__
-            if name.startswith(realm.qualified_prefix):
-                plain = name[len(realm.qualified_prefix):]
-                # Single-phase extensions keep the name compiled into them ("numpy.core._simd").
-                if d.get("__name__") == plain:
-                    d["__name__"] = name
-                # Cython modules also register themselves under that name when it is free:
-                # main would then import the realm's copy.
-                if sys.modules.get(plain) is module:
-                    del sys.modules[plain]
-            qualify_module_objects(module, realm)
+            qualify_module_objects(module, realm, self._compiled_names(module, realm))
+
+    def _compiled_names(self, module, realm):
+        """Remove the names an extension gave itself; return {compiled name: real name}.
+
+        Extensions carry the name they were compiled as, which can differ from where the
+        file sits ("scipy.optimize._highs.cython.src._highs_wrapper" for
+        scipy/optimize/_highs/_highs_wrapper.so). Single-phase ones keep it as ``__name__``,
+        and Cython modules register under it in ``sys.modules`` when it is free, where main
+        would import the realm's copy.
+        """
+        name = module.__spec__.name if module.__spec__ is not None else module.__name__
+        d = module.__dict__
+        renames = {}
+        own = d.get("__name__")
+        if isinstance(own, str) and own != name and realm.qualify(own) is not None:
+            d["__name__"] = name
+            renames[own] = name
+        if isinstance(self._subenv_loader, ExtensionFileLoader):
+            for key in [k for k, v in list(sys.modules.items()) if v is module and k != name]:
+                if realm.qualify(key) is not None:
+                    del sys.modules[key]
+                    renames[key] = name
+        return renames
 
     def __getattr__(self, name):
         # get_source, get_data, get_resource_reader, is_package, ... come from the real loader.

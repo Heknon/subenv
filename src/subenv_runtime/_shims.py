@@ -26,17 +26,26 @@ def _patch(owner, attr, make):
     setattr(owner, attr, replacement)
 
 
+def _qualify_request(realm, name, package):
+    """(name, package) as the realm sees them; a relative name keeps its dots, its anchor moves.
+
+    pydantic asks for ``import_module(".", package="pydantic_core")``.
+    """
+    if not name.startswith("."):
+        return realm.qualify(name) or name, package
+    if package:
+        return name, realm.qualify(package) or package
+    return name, package
+
+
 def import_module_shim(registry):
     import importlib
 
     def make(original):
         def import_module(name, package=None):
-            if not name.startswith("."):
-                realm = _caller_realm(registry)
-                if realm is not None:
-                    q = realm.qualify(name)
-                    if q is not None:
-                        return original(q)
+            realm = _caller_realm(registry)
+            if realm is not None:
+                name, package = _qualify_request(realm, name, package)
             return original(name, package)
 
         return import_module
@@ -49,12 +58,9 @@ def find_spec_shim(registry):
 
     def make(original):
         def find_spec(name, package=None):
-            if not name.startswith("."):
-                realm = _caller_realm(registry)
-                if realm is not None:
-                    q = realm.qualify(name)
-                    if q is not None:
-                        return original(q)
+            realm = _caller_realm(registry)
+            if realm is not None:
+                name, package = _qualify_request(realm, name, package)
             return original(name, package)
 
         return find_spec

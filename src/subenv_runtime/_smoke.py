@@ -45,12 +45,10 @@ def _is_mains(value, target, realm, site):
         return False
     if isinstance(value, types.ModuleType):
         return value is main
-    obj = main
-    for part in (getattr(value, "__qualname__", None) or getattr(value, "__name__", "")).split("."):
-        obj = getattr(obj, part, None)
-        if obj is None:
-            return False
-    return obj is value
+    from ._names import resolve_static
+
+    qualname = getattr(value, "__qualname__", None) or getattr(value, "__name__", None)
+    return isinstance(qualname, str) and resolve_static(main, qualname) is value
 
 
 def _under(path, root):

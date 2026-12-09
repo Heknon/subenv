@@ -76,9 +76,12 @@ Code in the main environment never goes through it. `importlib.import_module`,
 Compiled code imports through CPython's C API (`PyImport_ImportModule("numpy.core")`), which
 never sees `__import__`. On Linux (x86_64, aarch64), before a realm extension initializes,
 subenv loads it without running its init and points the slots its import table uses for the
-`PyImport_*` functions at wrappers in a small C helper. A wrapper looks up which file called
+`PyImport_*` functions, `PyCapsule_Import` (how numpy's and pandas' C APIs are fetched) and
+`PyThreadState_GetDict` at wrappers in a small C helper. A wrapper looks up which file called
 it and resolves the name through that file's realm, the way Node resolves `require` relative
-to the requesting file. Only realm extensions are patched; main's code calls CPython
+to the requesting file. Each realm also gets its own per-thread dict, nested in the real one,
+because extensions cache objects there under fixed keys (lxml's parser context). Only realm
+extensions are patched; main's code calls CPython
 directly. The helper is built against the stable ABI, so one build serves CPython 3.11 and
 later. Without a C compiler at install time it is skipped, and the smoke test then blocks
 realms that need it. `SUBENV_NO_C_HOOKS=1` turns the hooks off.
@@ -113,10 +116,23 @@ main's copy, modules registered under main's names, and realm packages that fail
 A blocked realm makes `subenv sync` fail with the reasons. `isolation = "in-process"` forces
 it anyway and keeps the findings in the report.
 
-Example: a realm with numpy 1.26 next to main's numpy 2.x runs in-process on Linux. The
-smoke test imports 240 realm modules with no leaks, and arrays from both versions compute,
-pickle and pass data to each other through the buffer protocol. On macOS and Windows it is
-blocked, because numpy's core imports `numpy.core._exceptions` by name from C.
+Tried on Linux, CPython 3.12, old version in a realm next to the new one in main: each syncs
+in-process with no leaks, and both versions run (compute, raise and catch their own errors,
+pickle) in one interpreter.
+
+| Realm | Main | Realm modules imported by the smoke test |
+| --- | --- | --- |
+| numpy 1.26 | numpy 2.5 | 240 |
+| pandas 2.1 + numpy 1.26 | pandas 3.1 + numpy 2.5 | 767 |
+| scipy 1.11 + numpy 1.26 | scipy 1.18 + numpy 2.5 | 909 |
+| pyarrow 14 + numpy 1.26 | pyarrow 20 + numpy 2.5 | 301 |
+| pydantic 1.10 (Cython) | pydantic 2.14 | 49 |
+| pydantic 2.5 (pydantic-core 2.14, Rust) | pydantic 2.14 (pydantic-core 2.50) | 95 |
+| cryptography 41 (Rust, cffi) | cryptography 51 | 74 |
+| lxml 4.9 | lxml 6.2 | 24 |
+| protobuf 3.20 | protobuf 7.37 | 44 |
+
+On macOS and Windows the compiled ones are blocked, because their C code imports by name.
 
 ## Boundaries
 
@@ -133,6 +149,9 @@ realm_urllib3 = subenv_runtime.realm("legacy").import_module("urllib3")
 
 Other limits:
 
+- Other process-wide state below Python is still shared: C library globals (one libxml2 if
+  both copies link the system one), signal handlers, `atexit`, environment variables. The
+  smoke test can't see these; the shared-library and `RTLD_GLOBAL` checks cover the common case.
 - A lookup by name made through a helper in the main environment (a plugin loader, Django's
   `import_string`) is attributed to main. So is `sys.modules["name"]`; for example
   `requests.packages.urllib3` aliases main's copy, and the smoke test reports it as a warning.

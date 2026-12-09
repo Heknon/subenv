@@ -67,6 +67,9 @@ OLD_SDK = {
         def by_import_module():
             return importlib.import_module("dep").VERSION
 
+        def by_relative_anchor():
+            return importlib.import_module(".", package="dep").VERSION, importlib.import_module(".core", package="dep").Thing.version
+
         def by_dunder_import():
             return __import__("dep").VERSION
 
@@ -124,6 +127,7 @@ def test_scoped_imports(env, python):
           "from_import": old_sdk.leaf_value,
           "lazy": old_sdk.lazy_version(),
           "import_module": old_sdk.by_import_module(),
+          "relative_anchor": list(old_sdk.by_relative_anchor()),
           "dunder": old_sdk.by_dunder_import(),
           "dist_realm": old_sdk.dist_version(),
           "dist_main": importlib.metadata.version("dep"),
@@ -147,7 +151,7 @@ def test_scoped_imports(env, python):
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out == {
         "main": 2, "realm_module": 1, "realm_name": "_subenv.old_sdk.dep", "submodule": "realm-leaf",
-        "from_import": "realm-leaf", "lazy": 1, "import_module": 1, "dunder": 1,
+        "from_import": "realm-leaf", "lazy": 1, "import_module": 1, "relative_anchor": [1, 1], "dunder": 1,
         "dist_realm": "1.0", "dist_main": "2.0", "dist_owner_from_main": "3.0", "data": "realm data",
         "thing": 1, "find_spec": "_subenv.old_sdk.dep", "main_thing_is_realm_thing": False,
         "logger": "dep", "owner_realm": "old-sdk", "main_has_no_realm": True,
@@ -271,6 +275,24 @@ static PyObject *import_dep(PyObject *self, PyObject *args) {{
 static PyObject *import_leaf(PyObject *self, PyObject *args) {{
     return version_of(PyImport_ImportModule("dep"));
 }}
+static int api_value = {mult};
+static PyObject *capsule_value(PyObject *self, PyObject *args) {{
+    /* how numpy's and pandas' C APIs are fetched: by dotted name, imported inside libpython */
+    int *p = (int *)PyCapsule_Import("dep._speed._C_API", 0);
+    return p ? PyLong_FromLong(*p) : NULL;
+}}
+static PyObject *thread_cache(PyObject *self, PyObject *args) {{
+    /* lxml-style per-thread cache under a fixed key in the thread state dict */
+    PyObject *d = PyThreadState_GetDict();
+    PyObject *v = PyDict_GetItemString(d, "_cache");
+    if (!v) {{
+        v = PyLong_FromLong({mult});
+        PyDict_SetItemString(d, "_cache", v);
+        Py_DECREF(v);
+    }}
+    Py_INCREF(v);
+    return v;
+}}
 static PyObject *get_dep(PyObject *self, PyObject *args) {{
     PyObject *name = PyUnicode_FromString("dep");
     PyObject *m = PyImport_GetModule(name);
@@ -290,6 +312,8 @@ static PyMethodDef methods[] = {{
     {{"import_dep", import_dep, METH_NOARGS, NULL}},
     {{"import_leaf", import_leaf, METH_NOARGS, NULL}},
     {{"get_dep", get_dep, METH_NOARGS, NULL}},
+    {{"thread_cache", thread_cache, METH_NOARGS, NULL}},
+    {{"capsule_value", capsule_value, METH_NOARGS, NULL}},
     {{NULL, NULL, 0, NULL}}
 }};
 static struct PyModuleDef def = {{PyModuleDef_HEAD_INIT, "_speed", NULL, -1, methods}};
@@ -298,6 +322,7 @@ PyMODINIT_FUNC PyInit__speed(void) {{
     if (!m || PyType_Ready(&Thing) < 0) return NULL;
     Py_INCREF(&Thing);
     PyModule_AddObject(m, "Thing", (PyObject *)&Thing);
+    PyModule_AddObject(m, "_C_API", PyCapsule_New(&api_value, "dep._speed._C_API", NULL));
     {extra}
     return m;
 }}
@@ -323,6 +348,8 @@ def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
         # C-level imports name "dep" bare; the hooks resolve them through the calling file's realm.
         print(realm_speed.import_dep(), realm_speed.import_leaf(), realm_speed.get_dep())
         print(main_speed.import_dep(), main_speed.import_leaf(), main_speed.get_dep())
+        print(main_speed.thread_cache(), realm_speed.thread_cache(), main_speed.thread_cache())
+        print(realm_speed.capsule_value(), main_speed.capsule_value())
         """,
         map_path=map_path, main_site=main, env={} if hooks else {"SUBENV_NO_C_HOOKS": "1"},
     )
@@ -330,6 +357,8 @@ def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
     assert lines[0] == "2 4 1 _subenv.old_sdk.dep._speed"
     assert lines[1] == ("1 1 1" if hooks else "2 2 2")
     assert lines[2] == "2 2 2"
+    assert lines[3] == ("2 1 2" if hooks else "2 2 2")  # per-realm thread state dict
+    assert lines[4] == ("1 2" if hooks else "2 2")  # PyCapsule_Import through the caller's realm
 
 
 @needs_cc

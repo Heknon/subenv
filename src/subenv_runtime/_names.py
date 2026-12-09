@@ -17,11 +17,14 @@ _HEAPTYPE = 1 << 9
 _keep = []  # C strings now referenced by static types' tp_name
 
 
-def _resolve(module, qualname):
-    obj = module
-    for part in qualname.split("."):
-        obj = getattr(obj, part, None)
-        if obj is None:
+def resolve_static(module, qualname):
+    """The object at ``qualname`` in ``module``, without running module ``__getattr__`` hooks."""
+    first, _, rest = qualname.partition(".")
+    obj = vars(module).get(first)
+    for part in rest.split(".") if rest else ():
+        try:
+            obj = getattr(obj, part)
+        except Exception:
             return None
     return obj
 
@@ -31,10 +34,11 @@ def _is_mains(obj, module_name):
     if main is None:
         return False
     qualname = getattr(obj, "__qualname__", None) or getattr(obj, "__name__", None)
-    return isinstance(qualname, str) and _resolve(main, qualname) is obj
+    return isinstance(qualname, str) and resolve_static(main, qualname) is obj
 
 
-def qualify_module_objects(module, realm):
+def qualify_module_objects(module, realm, renames=None):
+    """``renames`` maps names compiled into an extension to the name it was imported under."""
     for obj in list(vars(module).values()):
         try:
             name = obj.__module__
@@ -42,7 +46,7 @@ def qualify_module_objects(module, realm):
             continue
         if not isinstance(name, str):
             continue
-        qualified = realm.qualify(name)
+        qualified = (renames.get(name) if renames else None) or realm.qualify(name)
         if qualified is None or _is_mains(obj, name):
             continue
         if isinstance(obj, type):
