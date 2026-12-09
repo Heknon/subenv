@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -128,3 +131,61 @@ def test_realm_spec_key():
     assert RealmSpec("3d.lib", ("x",)).key == "r_3d_lib"
     with pytest.raises(SubenvError):
         RealmSpec("bad name", ("x",)).validate()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cc"), reason="builds ELF files")
+def test_shared_library_clash(tmp_path):
+    from types import SimpleNamespace
+
+    from subenv.checks.native import SharedLibraryCheck
+    from subenv.elf import read_elf
+
+    def lib(site: Path, rel: str, soname: str, body: str, needed: str | None = None) -> None:
+        out = site / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        src = tmp_path / (out.name + ".c")
+        src.write_text(body)
+        cmd = ["cc", "-shared", "-fPIC", str(src), "-o", str(out), f"-Wl,-soname,{soname}"]
+        if needed:
+            cmd += [f"-L{site / 'gpu_libs'}", f"-l:{needed}"]
+        subprocess.check_call(cmd)
+
+    def dist(site: Path, name: str, files: list[str]):
+        from subenv.names import InstalledDist
+
+        return InstalledDist(name, "1", site / f"{name}.dist-info", files=files)
+
+    realm, main = tmp_path / "realm", tmp_path / "main"
+    lib(realm, "gpu_libs/libcore.so.1", "libcore.so.1", "int core(void){return 1;}")
+    lib(realm, "pkg/_ext.so", "_ext.so", "int core(void); int ext(void){return core();}", needed="libcore.so.1")
+    lib(main, "gpu_libs/libcore.so.1", "libcore.so.1", "int core(void){return 2;} int more(void){return 3;}")
+    assert read_elf(realm / "pkg/_ext.so").needed[0] == "libcore.so.1"
+    assert read_elf(realm / "gpu_libs/libcore.so.1").soname == "libcore.so.1"
+
+    staged = {"pkg": dist(realm, "pkg", ["pkg/_ext.so"]), "gpu-libs": dist(realm, "gpu-libs", ["gpu_libs/libcore.so.1"])}
+    plan = SimpleNamespace(private=["gpu-libs", "pkg"], staged=staged)
+    ctx = SimpleNamespace(plan=plan, main_installed={"gpu-libs": dist(main, "gpu-libs", ["gpu_libs/libcore.so.1"])})
+    findings = SharedLibraryCheck().run(ctx)
+    assert len(findings) == 1 and "ship different libcore.so.1" in findings[0].message
+    assert findings[0].rules_out == ("in-process",)
+
+    shutil.copy(realm / "gpu_libs/libcore.so.1", main / "gpu_libs/libcore.so.1")
+    assert SharedLibraryCheck().run(ctx) == []  # the same file loaded once is fine
+
+
+def test_rtld_global_and_singletons(tmp_path):
+    from types import SimpleNamespace
+
+    from subenv.checks.builtin import SingletonCheck
+    from subenv.checks.native import GlobalSymbolsCheck
+    from subenv.names import InstalledDist
+
+    write_tree(tmp_path, {"torchish/__init__.py": "import ctypes\nctypes.CDLL('x', mode=ctypes.RTLD_GLOBAL)\n"})
+    staged = {"torchish": InstalledDist("torchish", "1", tmp_path / "t.dist-info", files=["torchish/__init__.py"])}
+    plan = SimpleNamespace(qualified={"torchish", "gevent"}, staged=staged)
+    ctx = SimpleNamespace(plan=plan, project=SimpleNamespace(tool={"singletons": ["TorchIsh"]}))
+    staged["gevent"] = InstalledDist("gevent", "1", tmp_path / "g.dist-info", files=[])
+    assert [f.check for f in GlobalSymbolsCheck().run(ctx)] == ["rtld-global"]
+    messages = [f.message for f in SingletonCheck().run(ctx)]
+    assert any("gevent: it patches the standard library" in m for m in messages)
+    assert any("torchish is listed in [tool.subenv] singletons" in m for m in messages)

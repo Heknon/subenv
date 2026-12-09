@@ -60,7 +60,12 @@ class SmokeCheck:
                 self.name, "warning",
                 f"sys.modules aliases under realm packages point at main's copies (imports through them get main's version): {_summary(aliases)}",
             ))
-        errors = [f"{x['module']}: {x['error']}" for x in report["errors"]]
+        prefix = f"_subenv.{ctx.plan.spec.key}."
+        roots = ctx.plan.owner_prefixes | {prefix + p for p in ctx.plan.qualified_prefixes}
+        broken = [f"{x['module']}: {x['error']}" for x in report["errors"] if x["module"] in roots]
+        if broken:
+            out.append(Finding(self.name, "blocker", f"realm packages fail to import next to main: {_summary(broken)}", IN_PROCESS))
+        errors = [f"{x['module']}: {x['error']}" for x in report["errors"] if x["module"] not in roots]
         if errors:
             out.append(Finding(self.name, "info", f"{len(errors)} realm module(s) did not import here (often platform-specific): {_summary(errors)}"))
         if not any(f.level != "info" for f in out):

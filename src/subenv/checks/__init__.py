@@ -48,7 +48,7 @@ def register_check(check: Check) -> None:
 
 
 def checks(stage: Stage) -> list[Check]:
-    from . import builtin, smoke  # noqa: F401  register the built-in checks
+    from . import builtin, native, smoke  # noqa: F401  register the built-in checks
 
     return [c for c in _CHECKS if c.stage == stage]
 

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import subenv_runtime
 
+from .errors import SubenvError
 from .project import Interpreter
 
 PTH_NAME = "_subenv.pth"
@@ -31,6 +32,11 @@ class Layout:
         self.venv = venv
         self.interpreter = interpreter
         self.base = venv / "subenv"
+        if not interpreter.purelib.resolve().is_relative_to(venv.resolve()):
+            raise SubenvError(
+                f"{interpreter.executable} reports site-packages {interpreter.purelib}, outside {venv}; "
+                "recreate the environment with 'uv venv' and retry"
+            )
 
     @property
     def map_path(self) -> Path:

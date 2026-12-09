@@ -7,37 +7,30 @@ from ..names import normalize
 
 IN_PROCESS = ("in-process",)
 
-# Packages whose native code keeps state that exists once per process, so two versions
-# cannot share one. Extend with KNOWN_GLOBAL_STATE.update(...) or a contributed check.
-KNOWN_GLOBAL_STATE: dict[str, str] = {
-    "numpy": "numpy's C core refuses to load twice in one process",
-    "protobuf": "protobuf keeps one global descriptor pool per process",
-    "grpcio": "gRPC runs one core runtime per process",
-    "torch": "PyTorch keeps a global operator registry and CUDA context",
-    "tensorflow": "TensorFlow keeps a process-wide runtime",
-    "tensorflow-cpu": "TensorFlow keeps a process-wide runtime",
-    "jaxlib": "jaxlib keeps a process-wide XLA runtime",
-    "cupy": "CuPy shares the process's CUDA context",
-    "pyarrow": "pyarrow registers extension types and memory pools process-wide",
-    "pyqt5": "Qt allows one application object per process",
-    "pyqt6": "Qt allows one application object per process",
-    "pyside2": "Qt allows one application object per process",
-    "pyside6": "Qt allows one application object per process",
-    "gevent": "gevent patches the standard library for the whole process",
-    "greenlet": "greenlet switches C stacks process-wide",
+# Packages whose clash with a second copy has a known mechanism no renaming avoids.
+# Projects add their own with [tool.subenv] singletons = [...].
+PROCESS_WIDE: dict[str, str] = {
+    "gevent": "it patches the standard library (socket, threading), which both copies share",
+    "eventlet": "it patches the standard library (socket, threading), which both copies share",
 }
 
 
-class GlobalStateCheck:
-    name = "global-state"
+class SingletonCheck:
+    """Packages that must exist once per process: built-in ones and [tool.subenv] singletons."""
+
+    name = "singleton"
     stage = "plan"
 
     def run(self, ctx) -> list[Finding]:
+        declared = {normalize(n) for n in ctx.project.tool.get("singletons", [])}
         out = []
         for name in sorted(ctx.plan.qualified):  # a package only main lacks exists once: no clash
-            reason = KNOWN_GLOBAL_STATE.get(normalize(name))
-            if reason:
-                out.append(Finding(self.name, "blocker", f"main and the realm each load {name}: {reason}", IN_PROCESS))
+            if name in declared:
+                out.append(Finding(self.name, "blocker",
+                                   f"{name} is listed in [tool.subenv] singletons, and main and the realm would each load it",
+                                   IN_PROCESS))
+            elif name in PROCESS_WIDE:
+                out.append(Finding(self.name, "blocker", f"main and the realm each load {name}: {PROCESS_WIDE[name]}", IN_PROCESS))
         return out
 
 
@@ -81,5 +74,5 @@ class PthCheck:
         return out
 
 
-for _check in (GlobalStateCheck(), MainUsesPrivateCheck(), NativeCodeCheck(), PthCheck()):
+for _check in (SingletonCheck(), MainUsesPrivateCheck(), NativeCodeCheck(), PthCheck()):
     register_check(_check)

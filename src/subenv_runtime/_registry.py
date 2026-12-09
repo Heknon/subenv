@@ -297,11 +297,18 @@ _registry: Registry | None = None
 def install(map_path):
     """Load the import map and put the finder first on ``sys.meta_path``. Idempotent."""
     global _registry
+    map_path = os.path.abspath(map_path)
     if _registry is not None:
+        if _registry.map_path != map_path:
+            raise RealmError(
+                f"subenv runtime is already active with {_registry.map_path}, not {map_path}; "
+                "look for a stray _subenv.pth in this interpreter's site-packages"
+            )
         return _registry
     with open(map_path, encoding="utf-8") as f:
         data = json.load(f)
-    reg = Registry(data, os.path.dirname(os.path.abspath(map_path)))
+    reg = Registry(data, os.path.dirname(map_path))
+    reg.map_path = map_path
     if reg.by_name:
         sys.meta_path.insert(0, SubenvFinder(reg))
     _registry = reg

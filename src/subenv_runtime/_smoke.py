@@ -84,7 +84,8 @@ def run(request):
                 report["errors"].append({"module": modname, "error": f"ModuleNotFoundError: {exc}"})
             return
         except BaseException as exc:  # noqa: BLE001 - any failure is a finding
-            report["errors"].append({"module": modname, "error": f"{type(exc).__name__}: {exc}"})
+            text = " ".join(str(exc).split())
+            report["errors"].append({"module": modname, "error": f"{type(exc).__name__}: {text[:200]}"})
             return
         report["imported"] += 1
         path = getattr(module, "__path__", None)

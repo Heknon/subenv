@@ -5,7 +5,7 @@ from __future__ import annotations
 from . import RealmSpec, register_source
 from ..errors import SubenvError
 
-TOOL_KEYS = {"realms"}
+TOOL_KEYS = {"realms", "singletons"}
 REALM_KEYS = {"requires", "isolation"}
 
 
@@ -17,6 +17,9 @@ class DeclaredRealms:
         unknown = set(tool) - TOOL_KEYS
         if unknown:
             raise SubenvError(f"unknown key(s) in [tool.subenv]: {', '.join(sorted(unknown))}; remove them")
+        singletons = tool.get("singletons", [])
+        if isinstance(singletons, str) or not all(isinstance(n, str) for n in singletons):
+            raise SubenvError("[tool.subenv] singletons must be a list of package names")
         out = []
         for name, table in tool.get("realms", {}).items():
             if not isinstance(table, dict):

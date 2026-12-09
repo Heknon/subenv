@@ -202,3 +202,10 @@ def test_c_level_import_blocks_in_process(tmp_path):
     assert "realm native  tier: in-process" in forced.stdout
     assert "blocked" in forced.stdout  # the risk is still reported
     assert run(project, "import fastdep, old_native; print(fastdep.VERSION, old_native.VERSION)") == "2.0 1.0"
+
+
+def test_declared_singleton_blocks(tmp_path):
+    project = make_project(tmp_path, ["dep>=2"], '\n[tool.subenv]\nsingletons = ["dep"]\n\n[tool.subenv.realms.old]\nrequires = ["old-sdk"]\n')
+    proc = subenv(project, "sync", check=False)
+    assert proc.returncode == 1
+    assert "dep is listed in [tool.subenv] singletons" in proc.stdout
