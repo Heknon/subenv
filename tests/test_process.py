@@ -66,7 +66,8 @@ def test_snapshot_diff_names_each_change(tmp_path):
         del os.environ["SUBENV_SNAPSHOT_TEST"]
     assert {"category": "environment", "detail": "SUBENV_SNAPSHOT_TEST set"} in changes
     assert {"category": "working-directory", "detail": "cwd changed"} in changes
-    assert {"category": "working-directory", "detail": "umask changed"} in changes
+    if os.name == "posix":
+        assert {"category": "working-directory", "detail": "umask changed"} in changes
     assert {"category": "signals", "detail": "handler for SIGTERM replaced"} in changes
     assert _process.diff(before, _process.snapshot()) == []
 

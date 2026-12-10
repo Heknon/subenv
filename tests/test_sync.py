@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -187,7 +188,7 @@ def native_project(tmp_path, source=LEAKY):
     tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
     for version in ("1.0", "2.0"):
         build_wheel(wheels, "fastdep", version, {"fastdep/__init__.py": f"VERSION = {version!r}\nfrom . import _core\n"},
-                    tag=f"{tag}-{tag}-linux_x86_64", binary_files={f"fastdep/{so.name}": so.read_bytes()})
+                    tag=f"{tag}-{tag}-linux_{platform.machine()}", binary_files={f"fastdep/{so.name}": so.read_bytes()})
     build_wheel(wheels, "old-native", "1.0", {"old_native/__init__.py": "import fastdep\nVERSION = fastdep.VERSION\n"},
                 requires=["fastdep<2"])
     return project
