@@ -1,0 +1,3 @@
+include src/subenv_runtime/_guard.h
+graft tests
+global-exclude __pycache__ *.py[co] *.so

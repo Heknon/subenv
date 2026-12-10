@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>subenv: dependency realms for uv</title>
+<meta name="description" content="Run two versions of one Python package in one process. subenv gives a conflicting dependency its own realm on top of uv; your code keeps writing plain imports.">
+<meta property="og:title" content="subenv: dependency realms for uv">
+<meta property="og:description" content="Two versions of one package, one Python process.">
+<meta name="theme-color" content="#00a862">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect x='1' y='1' width='24' height='24' rx='7' fill='white' stroke='%230b0b10' stroke-width='2'/%3E%3Crect x='8' y='8' width='13' height='13' rx='4' fill='%2300a862'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* VOICE  a developer tool's docs home: calm, exact, a little proud
+   IDEA   one interpreter, two site-packages: the same import line answered twice
+   PICTURE two editor windows, main's file and a realm's file, each resolving numpy to its own version
+   COLOUR white, ink #0b0b10, signal green #00a862 for the realm, mist #eafaf2; night #07130d
+   TYPE   Space Grotesk 600 titles, Inter text, JetBrains Mono code
+   LAYOUT sidebar 248px + content to 1080px; hero text over the windows at 720px; sidebar becomes a link row on phones */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--soft:light-dark(#555a63,#9fb3a7);--line:light-dark(#e4e7ea,#1d3328);--panel:light-dark(#f6f8f7,#0c1d14);--mist:light-dark(#eafaf2,#0f2a1c);--green:light-dark(#00a862,#2fd68b);--green-ink:light-dark(#00703f,#5be3a5);--main:light-dark(#3b5bdb,#8ea6ff);--win:light-dark(#ffffff,#0a1811);--code:light-dark(#20242b,#d7e6dd);--kw:light-dark(#b4235a,#ff8ab4);--str:light-dark(#7a4b00,#f5c46b);--com:light-dark(#8a9099,#6d8577)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+a{color:inherit}
+code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,4.4vw,50px)}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:12px}
+h3{font-size:18px;letter-spacing:-.01em;margin-bottom:6px}
+p{margin:0 0 12px}
+.shell{display:grid;grid-template-columns:248px minmax(0,1fr)}
+aside{position:sticky;top:0;height:100vh;border-right:1px solid var(--line);background:var(--panel);padding:20px 14px;display:flex;flex-direction:column;gap:18px}
+.brand{display:flex;align-items:center;gap:10px;font:600 19px "Space Grotesk",sans-serif;text-decoration:none;padding:0 8px}
+.brand svg{flex:none}
+nav{display:flex;flex-direction:column;gap:2px}
+nav a{text-decoration:none;color:var(--soft);padding:8px 10px;border-radius:8px;font-size:15px}
+nav a:hover{color:var(--ink);background:color-mix(in srgb,var(--green) 8%,transparent)}
+nav a.on{color:var(--ink);background:var(--mist);font-weight:500}
+.side-foot{margin-top:auto;font-size:13px;color:var(--soft);padding:0 10px}
+.side-foot a{display:inline-flex;align-items:center;gap:8px;text-decoration:none;color:var(--ink);font-size:14px;margin-bottom:6px}
+main{max-width:1120px;width:100%;padding:0 max(4vw,16px)}
+section{padding:clamp(40px,6vw,72px) 0;border-bottom:1px solid var(--line)}
+section:last-of-type{border-bottom:0}
+.lead{color:var(--soft);font-size:17px;max-width:62ch}
+.hero{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:40px;align-items:center;padding-top:clamp(40px,7vw,88px)}
+.tag{display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--green-ink);background:var(--mist);border-radius:99px;padding:4px 12px;margin-bottom:18px}
+.hero .lead{margin:16px 0 26px}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border-radius:99px;text-decoration:none;font-weight:500;font-size:15px;border:1px solid var(--line)}
+.btn.dark{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:hover{border-color:var(--green)}
+.btn:focus-visible,nav a:focus-visible,.copy:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.windows{position:relative;min-height:400px}
+.win{background:var(--win);border:1px solid var(--line);border-radius:12px;box-shadow:0 1px 0 var(--line),0 12px 28px -18px rgba(0,0,0,.35);overflow:hidden}
+.win.a{position:relative;width:88%;margin-left:auto}
+.win.a pre{padding-bottom:34px}
+.win.b{position:relative;width:88%;margin-top:-22px;border-color:color-mix(in srgb,var(--green) 55%,var(--line))}
+.bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;color:var(--soft)}
+.dots{display:flex;gap:6px}.dots i{width:10px;height:10px;border-radius:50%;background:var(--line)}
+.bar .where{margin-left:auto;font-size:12px;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.where.m{background:color-mix(in srgb,var(--main) 12%,transparent);color:var(--main)}
+.where.r{background:var(--mist);color:var(--green-ink)}
+.win pre{margin:0;padding:14px 16px;font-size:13.5px;line-height:1.75;color:var(--code);overflow-x:auto}
+.ln{color:var(--com);user-select:none;display:inline-block;width:1.6em}
+.k{color:var(--kw)}.s{color:var(--str)}.c{color:var(--com)}.ok{color:var(--green-ink)}.mv{color:var(--main)}
+.cases{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.cases>div{padding:28px}
+.cases>div+div{border-left:1px solid var(--line)}
+.cases p{color:var(--soft)}
+.cases strong{font-weight:600}
+.feats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:24px}
+.feat{border:1px solid var(--line);border-radius:14px;padding:22px;background:var(--bg)}
+.feat svg{color:var(--green);margin-bottom:10px}
+.feat p{color:var(--soft);margin:0;font-size:15px}
+.block{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:16px 0}
+.block pre{margin:0;padding:16px 18px;padding-right:72px;font-size:13.5px;line-height:1.7;overflow-x:auto}
+.copy{position:absolute;top:10px;right:10px;font:500 12px Inter,sans-serif;min-height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--soft);cursor:pointer}
+.copy:hover{color:var(--ink)}
+.steps{list-style:none;padding:0;margin:20px 0 0;display:grid;gap:0;counter-reset:s}
+.steps li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;padding:16px 0;border-top:1px solid var(--line)}
+.steps li::before{counter-increment:s;content:counter(s);width:32px;height:32px;border-radius:50%;background:var(--mist);color:var(--green-ink);display:grid;place-items:center;font:600 15px "Space Grotesk",sans-serif}
+.steps p{margin:0;color:var(--soft)}
+.steps b{color:var(--ink);font-weight:600}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin-top:20px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:11px 16px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;background:var(--panel);font-size:14px}
+tr:last-child td{border-bottom:0}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td .v{white-space:nowrap}
+.note{font-size:14px;color:var(--soft);margin-top:12px}
+ul.limits{padding-left:20px;margin:16px 0 0}
+ul.limits li{margin-bottom:10px;color:var(--soft)}
+ul.limits li b{color:var(--ink);font-weight:600}
+.cta{background:var(--mist);border-radius:18px;padding:clamp(28px,5vw,56px);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:center;margin:clamp(40px,6vw,72px) 0}
+.cta p{color:var(--soft);margin:8px 0 0;max-width:56ch}
+footer{border-top:1px solid var(--line);padding:24px 0 40px;font-size:14px;color:var(--soft);display:flex;flex-wrap:wrap;gap:8px 24px}
+@media(max-width:1060px){.hero{grid-template-columns:minmax(0,1fr)}.windows{max-width:640px}}
+@media(max-width:860px){.shell{grid-template-columns:minmax(0,1fr)}aside{position:sticky;top:0;z-index:5;height:auto;flex-direction:row;align-items:center;padding:10px 12px;border-right:0;border-bottom:1px solid var(--line)}nav{flex-direction:row;overflow-x:auto;scrollbar-width:none}nav a{flex:none;padding:6px 10px;font-size:14px}.side-foot{display:none}html{scroll-padding-top:68px}}
+@media(max-width:640px){.cases,.feats{grid-template-columns:minmax(0,1fr)}.cases>div+div{border-left:0;border-top:1px solid var(--line)}.win.a,.win.b{width:100%}.win.a pre{padding-bottom:14px}.win.b{margin-top:14px}.windows{min-height:0}.cta{grid-template-columns:minmax(0,1fr)}.brand span{display:none}
+table{font-size:13px}th,td{padding:8px 10px}}
+@media(prefers-reduced-motion:no-preference){.win.b{animation:rise .7s .15s both cubic-bezier(.2,.7,.2,1)}@keyframes rise{from{opacity:0;transform:translateY(14px)}}}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside>
+  <a class="brand" href="#introduction" aria-label="subenv home">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="none" stroke="currentColor" stroke-width="2"/><rect x="8" y="8" width="13" height="13" rx="4" fill="var(--green)"/></svg>
+    <span>subenv</span>
+  </a>
+  <nav id="nav">
+    <a href="#introduction">Introduction</a>
+    <a href="#quick-start">Quick start</a>
+    <a href="#configuration">Configuration</a>
+    <a href="#how-it-works">How it works</a>
+    <a href="#tried-with">Tried with</a>
+    <a href="#process-state">Process-wide state</a>
+    <a href="#limits">Limits</a>
+    <a href="#extending">Extending</a>
+  </nav>
+  <div class="side-foot">
+    <a href="https://github.com/Heknon/subenv"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.29-1.69-1.29-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>Heknon/subenv</a>
+    <div>Alpha. Linux, macOS, Windows; compiled realms on Linux.</div>
+  </div>
+</aside>
+
+<main>
+<section id="introduction" class="hero">
+  <div>
+    <span class="tag"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="1" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="5" y="5" width="6" height="6" rx="1.5" fill="currentColor"/></svg>Dependency realms for uv</span>
+    <h1>Two versions of one package, one Python process.</h1>
+    <p class="lead">When two dependencies need incompatible versions of the same package, subenv gives the conflicting one its own realm with private copies of what it disagrees on. Everything else stays in your normal environment, and your code keeps writing plain imports.</p>
+    <div class="btns">
+      <a class="btn dark" href="#quick-start">Get started</a>
+      <a class="btn" href="https://github.com/Heknon/subenv">View on GitHub</a>
+    </div>
+  </div>
+  <div class="windows" aria-label="Two files importing numpy and getting different versions">
+    <div class="win a">
+      <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="mono">app/analysis.py</span><span class="where m">main environment</span></div>
+<pre><span class="ln">1</span><span class="k">import</span> numpy
+<span class="ln">2</span><span class="c"># → .venv/lib/…/site-packages/numpy</span>
+<span class="ln">3</span>
+<span class="ln">4</span>print(numpy.__version__)
+<span class="ln">5</span><span class="c"># →</span> <span class="s">'2.5.5'</span> <span class="mv">✓ main</span></pre>
+    </div>
+    <div class="win b">
+      <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="mono">old_stats/fit.py</span><span class="where r">realm "old"</span></div>
+<pre><span class="ln">1</span><span class="k">import</span> numpy
+<span class="ln">2</span><span class="c"># → .venv/subenv/realms/old/site/numpy</span>
+<span class="ln">3</span>
+<span class="ln">4</span>print(numpy.__version__, numpy.__name__)
+<span class="ln">5</span><span class="c"># →</span> <span class="s">'1.26.4'</span> <span class="s">'_subenv.old.numpy'</span> <span class="ok">✓ realm</span></pre>
+    </div>
+  </div>
+</section>
+
+<section aria-label="When you need it">
+  <div class="cases">
+    <div>
+      <h3>A dependency pins what you've outgrown</h3>
+      <p>An SDK you rely on still needs urllib3 1.26, while the rest of your app and its other libraries are on 2.x.</p>
+      <p>Pick one and something breaks. Vendoring the SDK means maintaining a fork.</p>
+      <p><strong>subenv installs the SDK with urllib3 1.26 in a realm; everything else keeps 2.x.</strong></p>
+    </div>
+    <div>
+      <h3>You can't upgrade everything at once</h3>
+      <p>Your code moved to numpy 2, but a library you need was only ever built against numpy 1.</p>
+      <p>Its compiled code imports numpy from C, so a Python-level trick alone won't separate them.</p>
+      <p><strong>subenv routes those C-level imports too, so both builds run side by side.</strong></p>
+    </div>
+  </div>
+  <div class="feats">
+    <div class="feat">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h7"/></svg>
+      <h3>Plain imports</h3>
+      <p>No source rewriting. Each realm module gets a scoped <code>__import__</code>, so <code>import urllib3</code> inside the SDK gets its copy and everywhere else gets yours.</p>
+    </div>
+    <div class="feat">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg>
+      <h3>Built on uv</h3>
+      <p>Each realm is a small generated uv project, locked against main's versions. Indexes, hashes, caching and markers are uv's. <code>uv run</code> keeps working.</p>
+    </div>
+    <div class="feat">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 6 3 12l5 6M16 6l5 6-5 6"/></svg>
+      <h3>Compiled packages too</h3>
+      <p>On Linux, realm extensions' import tables are pointed at wrappers that resolve <code>PyImport_*</code> and <code>PyCapsule_Import</code> through the calling file's realm.</p>
+    </div>
+    <div class="feat">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+      <h3>Fails closed at sync</h3>
+      <p>Every C API symbol of CPython 3.11–3.14 is classified, and a smoke test imports the whole realm next to main. Anything unsafe or unknown blocks the realm.</p>
+    </div>
+  </div>
+</section>
+
+<section id="quick-start">
+  <h2>Quick start</h2>
+  <p class="lead">Install the CLI with uv, then move a conflicting package into a realm.</p>
+  <div class="block"><button class="copy" type="button">Copy</button><pre>uv tool install subenv
+subenv add "requests==2.28.2" --name legacy</pre></div>
+  <div class="block"><button class="copy" type="button">Copy</button><pre>$ subenv add "requests==2.28.2" --name legacy        # output abridged
+moved requests out of [project.dependencies] into realm 'legacy'
+realm legacy  tier: in-process
+  owners   requests
+  private  certifi (not in main), charset-normalizer (not in main), idna (not in main),
+           urllib3 (version differs (main 2.8.0, realm 1.26.20), renamed)
+  warning  urllib3: the project and the realm each use their own version; ...
+main environment synced, 1 of 1 realm(s) installed</pre></div>
+  <p>One interpreter now runs requests 2.28 on urllib3 1.26 while your own code uses urllib3 2.x. Day to day:</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>subenv sync</code></td><td><code>uv sync</code>, then every realm</td></tr>
+      <tr><td><code>subenv sync --locked</code></td><td>For CI: fail if any lockfile would change</td></tr>
+      <tr><td><code>subenv status</code></td><td>Realms, their tiers, and why</td></tr>
+      <tr><td><code>subenv check</code></td><td>Re-run every isolation check</td></tr>
+      <tr><td><code>subenv remove legacy</code></td><td>Drop a realm</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="configuration">
+  <h2>Configuration</h2>
+  <p class="lead">Realms live in <code>pyproject.toml</code>. Their packages are not in <code>[project.dependencies]</code>, so <code>uv lock</code>, <code>uv sync</code> and <code>uv add</code> work on the main environment exactly as before.</p>
+  <div class="block"><button class="copy" type="button">Copy</button><pre>[tool.subenv]
+singletons = ["torch"]            # never duplicate these in one process (optional)
+process-state = "warn"            # or "block": refuse realms whose import changes process-wide state
+
+[tool.subenv.realms.legacy-sdk]
+requires = ["legacy-sdk>=3"]
+isolation = "auto"                # auto | in-process</pre></div>
+  <p>Commit <code>.subenv/realms/&lt;name&gt;/pyproject.toml</code> and its <code>uv.lock</code>. With no realms declared, subenv runs <code>uv sync</code> and leaves no hook behind.</p>
+</section>
+
+<section id="how-it-works">
+  <h2>How it works</h2>
+  <p class="lead">A realm is isolated by renaming: a private package main also has is installed as <code>_subenv.&lt;realm&gt;.&lt;name&gt;</code>, and the realm's own modules are taught to find it by its plain name.</p>
+  <ol class="steps">
+    <li><p><b>Sync main.</b> <code>uv sync</code> for the project, untouched.</p></li>
+    <li><p><b>Lock and stage each realm.</b> uv locks its generated project with main's versions as constraints, so it differs from main as little as possible, and syncs the whole closure into a staging venv.</p></li>
+    <li><p><b>Plan.</b> A package is private if its version differs from main's, main lacks it, or it depends on a private package. Everything else is shared from main.</p></li>
+    <li><p><b>Rename and check.</b> Private packages main also has are renamed. Plan checks read names and versions; installed checks read the files, the C API symbols extensions use, and run a smoke test.</p></li>
+    <li><p><b>Hook.</b> A <code>_subenv.pth</code> puts one finder first on <code>sys.meta_path</code>. Main's code never goes through it, so it pays nothing.</p></li>
+  </ol>
+</section>
+
+<section id="tried-with">
+  <h2>Tried with real packages</h2>
+  <p class="lead">Linux, CPython 3.12: the old version in a realm, the new one in main. Each syncs in-process with no leaks, and both run (compute, raise and catch their own errors, pickle) in one interpreter.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Realm</th><th>Main</th><th class="n">Modules imported</th></tr></thead>
+    <tbody id="tried"></tbody>
+  </table></div>
+  <p class="note">On macOS and Windows the compiled ones are blocked at sync, because their C code imports by name and the C hooks are Linux-only.</p>
+</section>
+
+<section id="process-state">
+  <h2>Process-wide state</h2>
+  <p class="lead">Some things a process has exactly once: signal handlers, the environment, the working directory, the locale, exit callbacks, random state, interpreter hooks. Renaming can't split them, so subenv finds where a realm touches them.</p>
+  <div class="feats">
+    <div class="feat"><h3>Where the code could</h3><p>Reads the C library functions realm binaries import and scans realm source for calls that change this state. Reported as notes.</p></div>
+    <div class="feat"><h3>What importing did</h3><p>The smoke test snapshots the state before and after importing the realm. A change warns, or blocks with <code>process-state = "block"</code>.</p></div>
+  </div>
+  <p style="margin-top:20px">At run time, <code>SUBENV_GUARD</code> watches realm code, C and Python, and charges each call to the realm that made it:</p>
+  <div class="scroll"><table>
+    <thead><tr><th><code>SUBENV_GUARD</code></th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><td><code>off</code></td><td>Default. Nothing is installed.</td></tr>
+      <tr><td><code>log</code></td><td>Counts calls; <code>subenv_runtime.process_events()</code> lists them by realm.</td></tr>
+      <tr><td><code>warn</code></td><td>Also reports the first call of each function from each realm on stderr.</td></tr>
+      <tr><td><code>deny</code></td><td>Refuses them: C functions fail with <code>EPERM</code>, Python calls raise <code>PermissionError</code>.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="limits">
+  <h2>Limits</h2>
+  <p class="lead">Status: alpha. Only the in-process tier exists today.</p>
+  <ul class="limits">
+    <li><b>Classes are different classes.</b> A realm object works in main by duck typing, but <code>isinstance</code> and <code>except</code> against main's class don't match it.</li>
+    <li><b>Lookups made by main on a realm's behalf</b> (a plugin loader, <code>sys.modules["name"]</code>) are attributed to main.</li>
+    <li><b>Pickles of realm objects</b> load only where the same realm is installed.</li>
+    <li><b>Process-wide state is shared</b>: subenv reports and can refuse changes to it, not separate it.</li>
+    <li><b>Compiled realms need Linux</b> on x86_64 or aarch64, and a C compiler when subenv is installed.</li>
+    <li><b><code>python -S</code></b> skips <code>.pth</code> files, so realms are unavailable; <code>SUBENV_DISABLE=1</code> turns the hook off.</li>
+  </ul>
+</section>
+
+<section id="extending">
+  <h2>Extending</h2>
+  <p class="lead">Each axis is a registry, so a new way to isolate or a new check is an addition, not a change. The staging venv already holds each realm's full closure, which is what a worker-process tier would run.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Extension point</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td>Isolation tier</td><td><code>subenv/tiers/</code> and <code>subenv_runtime/_registry.py</code></td></tr>
+      <tr><td>Check</td><td><code>subenv/checks/</code>, stage <code>plan</code> or <code>installed</code></td></tr>
+      <tr><td>Realm source</td><td><code>subenv/sources/</code></td></tr>
+      <tr><td>Name-lookup shim</td><td><code>subenv_runtime/_shims.py</code></td></tr>
+    </tbody>
+  </table></div>
+  <div class="cta">
+    <div>
+      <h2 style="margin:0">Stop choosing between versions.</h2>
+      <p>subenv is open source. Read the code, try it on your conflict, and open an issue with what it reports.</p>
+    </div>
+    <div class="btns"><a class="btn dark" href="https://github.com/Heknon/subenv">View on GitHub</a></div>
+  </div>
+</section>
+
+<footer><span>subenv · MIT license</span><a href="https://pypi.org/project/subenv/">PyPI</a><a href="https://github.com/Heknon/subenv">GitHub</a></footer>
+</main>
+</div>
+<script>
+{
+  const tried = [
+    ["numpy 1.26", "numpy 2.5", 240],
+    ["pandas 2.1 + numpy 1.26", "pandas 3.1 + numpy 2.5", 767],
+    ["scipy 1.11 + numpy 1.26", "scipy 1.18 + numpy 2.5", 909],
+    ["pyarrow 14 + numpy 1.26", "pyarrow 20 + numpy 2.5", 301],
+    ["pydantic 1.10 (Cython)", "pydantic 2.14", 49],
+    ["pydantic 2.5 (Rust core)", "pydantic 2.14", 95],
+    ["cryptography 41 (Rust, cffi)", "cryptography 51", 74],
+    ["lxml 4.9", "lxml 6.2", 24],
+    ["protobuf 3.20", "protobuf 7.37", 44],
+  ];
+  document.getElementById("tried").innerHTML = tried.map(([r, m, n]) => `<tr><td>${r}</td><td>${m}</td><td class="n">${n}</td></tr>`).join("");
+
+  for (const b of document.querySelectorAll(".copy")) {
+    b.addEventListener("click", async () => {
+      const text = b.nextElementSibling.textContent;
+      try { await navigator.clipboard.writeText(text); b.textContent = "Copied"; }
+      catch { b.textContent = "Select and copy"; }
+      setTimeout(() => { b.textContent = "Copy"; }, 1600);
+    });
+  }
+
+  const links = [...document.querySelectorAll("#nav a")];
+  const mark = id => {
+    for (const a of links) {
+      const on = a.getAttribute("href") === "#" + id;
+      a.classList.toggle("on", on);
+      if (on && window.innerWidth <= 860) a.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  };
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) mark(e.target.id);
+  }, { rootMargin: "-30% 0px -60% 0px" });
+  for (const a of links) { const s = document.querySelector(a.getAttribute("href")); if (s) io.observe(s); }
+  mark((location.hash || "#introduction").slice(1));
+}
+</script>
+</body>
+</html>

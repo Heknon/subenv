@@ -1,0 +1,67 @@
+# Publishes to PyPI when a version tag (v0.1.0) is pushed. Pull requests that touch packaging,
+# and runs by hand, build everything without publishing. PyPI trusts this workflow through
+# trusted publishing: no token is stored.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [pyproject.toml, setup.py, MANIFEST.in, "src/subenv_runtime/*.c", "src/subenv_runtime/*.h", .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdist:
+    name: Source and pure-Python wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(uv run --no-project python -c 'import re; print(re.search(r"__version__ = \"(.+)\"", open("src/subenv/__init__.py").read())[1])')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in src/subenv/__init__.py. Tag v$version instead."; exit 1; }
+      - run: uv build --sdist
+      # Platforms without a binary wheel (macOS, Windows) install this one; the C hooks are Linux-only.
+      - run: SUBENV_PURE=1 uv build --wheel
+      - run: uvx twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-sdist
+          path: dist/*
+
+  wheels:
+    name: Linux wheels (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pypa/cibuildwheel@v4.3.5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.runner }}
+          path: wheelhouse/*.whl
+
+  publish:
+    name: Publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [sdist, wheels]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/subenv/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
