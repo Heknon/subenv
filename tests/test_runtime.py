@@ -293,6 +293,28 @@ static PyObject *thread_cache(PyObject *self, PyObject *args) {{
     Py_INCREF(v);
     return v;
 }}
+static PyObject *interp_cache(PyObject *self, PyObject *args) {{
+    PyObject *d = PyInterpreterState_GetDict(PyInterpreterState_Get());
+    PyObject *v = PyDict_GetItemString(d, "_icache");
+    if (!v) {{
+        v = PyLong_FromLong({mult});
+        PyDict_SetItemString(d, "_icache", v);
+        Py_DECREF(v);
+    }}
+    Py_INCREF(v);
+    return v;
+}}
+static PyObject *add_module(PyObject *self, PyObject *args) {{
+    PyObject *m = PyImport_AddModule("dep.added");  /* borrowed */
+    return m ? PyObject_GetAttrString(m, "__name__") : NULL;
+}}
+static PyObject *exec_code(PyObject *self, PyObject *code) {{
+    PyObject *m = PyImport_ExecCodeModule("dep.execd", code);
+    if (!m) return NULL;
+    PyObject *name = PyObject_GetAttrString(m, "__name__");
+    Py_DECREF(m);
+    return name;
+}}
 static PyObject *get_dep(PyObject *self, PyObject *args) {{
     PyObject *name = PyUnicode_FromString("dep");
     PyObject *m = PyImport_GetModule(name);
@@ -314,6 +336,9 @@ static PyMethodDef methods[] = {{
     {{"get_dep", get_dep, METH_NOARGS, NULL}},
     {{"thread_cache", thread_cache, METH_NOARGS, NULL}},
     {{"capsule_value", capsule_value, METH_NOARGS, NULL}},
+    {{"interp_cache", interp_cache, METH_NOARGS, NULL}},
+    {{"add_module", add_module, METH_NOARGS, NULL}},
+    {{"exec_code", exec_code, METH_O, NULL}},
     {{NULL, NULL, 0, NULL}}
 }};
 static struct PyModuleDef def = {{PyModuleDef_HEAD_INIT, "_speed", NULL, -1, methods}};
@@ -342,7 +367,7 @@ def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
     compile_extension(NATIVE.format(mult=1, extra=""), "_speed", realm_dep)
     proc = run_python(
         """
-        import dep._speed as main_speed, old_sdk
+        import sys, dep._speed as main_speed, old_sdk
         realm_speed = __import__("_subenv.old_sdk.dep._speed", fromlist=["x"])
         print(main_speed.bump(), main_speed.bump(), realm_speed.bump(), realm_speed.__name__)
         # C-level imports name "dep" bare; the hooks resolve them through the calling file's realm.
@@ -350,6 +375,10 @@ def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
         print(main_speed.import_dep(), main_speed.import_leaf(), main_speed.get_dep())
         print(main_speed.thread_cache(), realm_speed.thread_cache(), main_speed.thread_cache())
         print(realm_speed.capsule_value(), main_speed.capsule_value())
+        print(main_speed.interp_cache(), realm_speed.interp_cache(), main_speed.interp_cache())
+        print(realm_speed.add_module(), main_speed.add_module(), "dep.added" in sys.modules)
+        code = compile("X = 1", "<execd>", "exec")
+        print(realm_speed.exec_code(code), "dep.execd" in sys.modules)
         """,
         map_path=map_path, main_site=main, env={} if hooks else {"SUBENV_NO_C_HOOKS": "1"},
     )
@@ -359,6 +388,9 @@ def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
     assert lines[2] == "2 2 2"
     assert lines[3] == ("2 1 2" if hooks else "2 2 2")  # per-realm thread state dict
     assert lines[4] == ("1 2" if hooks else "2 2")  # PyCapsule_Import through the caller's realm
+    assert lines[5] == ("2 1 2" if hooks else "2 2 2")  # per-realm interpreter dict
+    assert lines[6] == ("_subenv.old_sdk.dep.added dep.added True" if hooks else "dep.added dep.added True")
+    assert lines[7] == ("_subenv.old_sdk.dep.execd False" if hooks else "dep.execd True")
 
 
 @needs_cc

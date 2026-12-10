@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from . import Finding, register_check
-from ..elf import read_elf
+from .. import capi
+from ..elf import imported_symbols, read_elf
 
 IN_PROCESS = ("in-process",)
 
@@ -109,5 +110,69 @@ class GlobalSymbolsCheck:
         return out
 
 
+class CApiCheck:
+    """Which CPython C API symbols realm extensions import, against the classification in capi.
+
+    This is what makes the in-process tier fail closed: every way an extension can reach a
+    process-wide registry by name is either hooked, judged harmless, reported, or refused,
+    and a symbol subenv does not know is refused.
+    """
+
+    name = "c-api"
+    stage = "installed"
+
+    def run(self, ctx) -> list[Finding]:
+        if not sys.platform.startswith("linux"):
+            return []
+        from subenv_runtime import _native
+
+        hooks_off = _native.unavailable_reason()
+        uses: dict[str, set[str]] = {}  # symbol -> "dist (file)"
+        files = 0
+        for name in sorted(ctx.plan.private):
+            dist = ctx.plan.staged[name]
+            site = dist.dist_info.parent
+            for rel in dist.extensions:
+                symbols = imported_symbols(site / rel)
+                if symbols is None:
+                    continue
+                files += 1
+                for sym in symbols:
+                    if capi.is_python_symbol(sym):
+                        uses.setdefault(sym, set()).add(f"{name} ({rel.rsplit('/', 1)[-1]})")
+        if not uses:
+            return []
+        out = []
+        by_kind: dict[str, list[capi.Verdict]] = {}
+        for sym in sorted(uses):
+            v = capi.classify(sym)
+            by_kind.setdefault(v.kind, []).append(v)
+
+        def where(sym):
+            users = sorted(uses[sym])
+            return ", ".join(users[:2]) + (f" and {len(users) - 2} more" if len(users) > 2 else "")
+
+        for v in by_kind.get(capi.BLOCK, []) + by_kind.get(capi.UNKNOWN, []):
+            out.append(Finding(self.name, "blocker", f"{where(v.symbol)} uses {v.symbol}: {v.reason}", IN_PROCESS))
+        hooked = by_kind.get(capi.HOOKED, [])
+        if hooked and hooks_off:
+            names = ", ".join(v.symbol for v in hooked)
+            out.append(Finding(
+                self.name, "blocker",
+                f"realm extensions use {names}, which need the C import hooks; they are unavailable: {hooks_off}",
+                IN_PROCESS,
+            ))
+        for v in by_kind.get(capi.WARN, []):
+            out.append(Finding(self.name, "warning", f"{where(v.symbol)} uses {v.symbol}: {v.reason}"))
+        if not out:
+            out.append(Finding(
+                self.name, "info",
+                f"{len(uses)} C API symbols used by {files} realm extension(s): "
+                f"{len(hooked)} hooked, the rest isolated or shared",
+            ))
+        return out
+
+
 register_check(SharedLibraryCheck())
 register_check(GlobalSymbolsCheck())
+register_check(CApiCheck())

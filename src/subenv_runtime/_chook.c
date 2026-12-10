@@ -28,9 +28,10 @@
  * resolve_leaf(name, caller) -> module
  * resolve_get(name, caller) -> module or None
  * resolve_attr(dotted path, caller) -> object, importing modules along the path as needed
- * resolve_realm(caller) -> a key naming the caller's realm, or None for the main environment */
+ * resolve_realm(caller) -> a key naming the caller's realm, or None for the main environment
+ * resolve_name(name, caller) -> the name as the caller's realm registers it */
 static PyObject *resolve_level = NULL, *resolve_leaf = NULL, *resolve_get = NULL, *resolve_attr = NULL,
-                *resolve_realm = NULL;
+                *resolve_realm = NULL, *resolve_name = NULL;
 
 static PyObject *caller_path(void *address) {
 #ifdef _WIN32
@@ -206,12 +207,53 @@ static PyObject *realm_key(void *address) {  /* borrowed; Py_None for main; NULL
     return key;
 }
 
-/* Extensions keep per-thread caches in the thread state dict under fixed keys (lxml's
- * "_ParserDictionaryContext"); two versions of one package would read each other's objects.
- * Each realm gets its own dict, nested in the real one. Never raises, like CPython's. */
-static PyObject *w_thread_state_get_dict(void) {
-    void *address = RETURN_ADDRESS();
-    PyObject *d = PyThreadState_GetDict();
+/* Real CPython functions the wrappers below call on: looked up at run time, because some
+ * exist only in some versions (PyImport_AddModuleRef is 3.13+) and some are private. A
+ * wrapper whose function this interpreter lacks is never installed: an extension built for
+ * this interpreter cannot import a symbol it does not export. */
+static void *real(const char *name) {
+#ifdef _WIN32
+    return NULL;
+#else
+    return dlsym(RTLD_DEFAULT, name);
+#endif
+}
+
+typedef PyObject *(*fn_dict_of)(void *);
+typedef PyObject *(*fn_dict0)(void);
+typedef PyObject *(*fn_str)(const char *);
+typedef PyObject *(*fn_obj)(PyObject *);
+typedef PyObject *(*fn_exec_str)(const char *, PyObject *, const char *, const char *);
+typedef PyObject *(*fn_exec_obj)(PyObject *, PyObject *, PyObject *, PyObject *);
+typedef int (*fn_set_obj)(PyObject *, PyObject *);
+typedef int (*fn_set_str)(const char *, PyObject *);
+
+static struct {
+    fn_dict_of thread_dict_of, interp_dict;
+    fn_str add_module, add_module_ref;
+    fn_obj add_module_object;
+    fn_exec_str exec_code;  /* PyImport_ExecCodeModuleWithPathnames: the others are special cases */
+    fn_exec_obj exec_code_object;
+    fn_set_obj set_module;
+    fn_set_str set_module_string;
+} r;
+
+static void load_real(void) {
+    r.thread_dict_of = (fn_dict_of)real("_PyThreadState_GetDict");
+    r.interp_dict = (fn_dict_of)real("PyInterpreterState_GetDict");
+    r.add_module = (fn_str)real("PyImport_AddModule");
+    r.add_module_ref = (fn_str)real("PyImport_AddModuleRef");
+    r.add_module_object = (fn_obj)real("PyImport_AddModuleObject");
+    r.exec_code = (fn_exec_str)real("PyImport_ExecCodeModuleWithPathnames");
+    r.exec_code_object = (fn_exec_obj)real("PyImport_ExecCodeModuleObject");
+    r.set_module = (fn_set_obj)real("_PyImport_SetModule");
+    r.set_module_string = (fn_set_str)real("_PyImport_SetModuleString");
+}
+
+/* Extensions keep caches in the thread state dict and the interpreter dict under fixed keys
+ * (lxml's "_ParserDictionaryContext"); two versions of one package would read each other's
+ * objects. Each realm gets its own dict, nested in the real one. Never raises, like CPython. */
+static PyObject *realm_dict(PyObject *d, void *address) {
     if (!d) return NULL;
     PyObject *key = realm_key(address);
     if (!key || key == Py_None) {
@@ -230,53 +272,196 @@ static PyObject *w_thread_state_get_dict(void) {
             PyErr_Clear();
             return d;
         }
-        Py_DECREF(own);  /* the thread dict holds it */
+        Py_DECREF(own);  /* the outer dict holds it */
     }
     return own;
 }
 
+static PyObject *w_thread_state_get_dict(void) {
+    return realm_dict(PyThreadState_GetDict(), RETURN_ADDRESS());
+}
+
+static PyObject *w_thread_state_get_dict_of(void *tstate) {
+    return realm_dict(r.thread_dict_of(tstate), RETURN_ADDRESS());
+}
+
+static PyObject *w_interpreter_state_get_dict(void *interp) {
+    return realm_dict(r.interp_dict(interp), RETURN_ADDRESS());
+}
+
+/* Functions that create or register a module under a name: the name is mapped through the
+ * caller's realm ("numpy.x" -> "_subenv.<realm>.numpy.x"), then CPython does the rest. */
+static PyObject *map_name(PyObject *name, void *address) {  /* new reference */
+    if (!resolve_name) return not_configured();
+    PyObject *caller = caller_path(address);
+    if (!caller) return NULL;
+    PyObject *mapped = PyObject_CallFunction(resolve_name, "OO", name, caller);
+    Py_DECREF(caller);
+    return mapped;
+}
+
+static PyObject *map_cname(const char *name, void *address) {
+    PyObject *n = PyUnicode_FromString(name);
+    if (!n) return NULL;
+    PyObject *mapped = map_name(n, address);
+    Py_DECREF(n);
+    return mapped;
+}
+
+static PyObject *w_add_module_object(PyObject *name) {  /* borrowed, like CPython's */
+    PyObject *mapped = map_name(name, RETURN_ADDRESS());
+    if (!mapped) return NULL;
+    PyObject *m = r.add_module_object(mapped);  /* sys.modules keeps it alive */
+    Py_DECREF(mapped);
+    return m;
+}
+
+static PyObject *w_add_module(const char *name) {  /* borrowed */
+    PyObject *mapped = map_cname(name, RETURN_ADDRESS());
+    if (!mapped) return NULL;
+    PyObject *m = r.add_module_object(mapped);
+    Py_DECREF(mapped);
+    return m;
+}
+
+static PyObject *w_add_module_ref(const char *name) {  /* new reference */
+    PyObject *mapped = map_cname(name, RETURN_ADDRESS());
+    if (!mapped) return NULL;
+    PyObject *m = r.add_module_object(mapped);
+    Py_DECREF(mapped);
+    Py_XINCREF(m);
+    return m;
+}
+
+static PyObject *exec_code(const char *name, PyObject *co, const char *pathname, const char *cpathname,
+                           void *address) {
+    PyObject *mapped = map_cname(name, address);
+    if (!mapped) return NULL;
+    const char *utf8 = PyUnicode_AsUTF8AndSize(mapped, NULL);
+    PyObject *m = utf8 ? r.exec_code(utf8, co, pathname, cpathname) : NULL;
+    Py_DECREF(mapped);
+    return m;
+}
+
+static PyObject *w_exec_code_module(const char *name, PyObject *co) {
+    return exec_code(name, co, NULL, NULL, RETURN_ADDRESS());
+}
+
+static PyObject *w_exec_code_module_ex(const char *name, PyObject *co, const char *pathname) {
+    return exec_code(name, co, pathname, NULL, RETURN_ADDRESS());
+}
+
+static PyObject *w_exec_code_module_with_pathnames(const char *name, PyObject *co, const char *pathname,
+                                                   const char *cpathname) {
+    return exec_code(name, co, pathname, cpathname, RETURN_ADDRESS());
+}
+
+static PyObject *w_exec_code_module_object(PyObject *name, PyObject *co, PyObject *pathname, PyObject *cpathname) {
+    PyObject *mapped = map_name(name, RETURN_ADDRESS());
+    if (!mapped) return NULL;
+    PyObject *m = r.exec_code_object(mapped, co, pathname, cpathname);
+    Py_DECREF(mapped);
+    return m;
+}
+
+static int w_set_module(PyObject *name, PyObject *module) {
+    PyObject *mapped = map_name(name, RETURN_ADDRESS());
+    if (!mapped) return -1;
+    int rc = r.set_module(mapped, module);
+    Py_DECREF(mapped);
+    return rc;
+}
+
+static int w_set_module_string(const char *name, PyObject *module) {
+    PyObject *mapped = map_cname(name, RETURN_ADDRESS());
+    if (!mapped) return -1;
+    int rc = r.set_module(mapped, module);
+    Py_DECREF(mapped);
+    return rc;
+}
+
+/* Private spellings of PyImport_ImportModuleAttr(String) (3.12, 3.13). */
+static PyObject *w_private_get_module_attr(PyObject *modname, PyObject *attrname) {
+    void *address = RETURN_ADDRESS();
+    PyObject *path = PyUnicode_FromFormat("%U.%U", modname, attrname);
+    if (!path) return NULL;
+    PyObject *res = call_attr(path, address);
+    Py_DECREF(path);
+    return res;
+}
+
+static PyObject *w_private_get_module_attr_string(const char *modname, const char *attrname) {
+    void *address = RETURN_ADDRESS();
+    PyObject *path = PyUnicode_FromFormat("%s.%s", modname, attrname);
+    if (!path) return NULL;
+    PyObject *res = call_attr(path, address);
+    Py_DECREF(path);
+    return res;
+}
+
 static PyObject *configure(PyObject *self, PyObject *args) {
-    PyObject *level, *leaf, *get, *attr, *realm;
-    if (!PyArg_ParseTuple(args, "OOOOO", &level, &leaf, &get, &attr, &realm)) return NULL;
-    Py_XDECREF(resolve_realm);
-    Py_INCREF(realm);
-    resolve_realm = realm;
-    Py_XDECREF(resolve_level);
-    Py_XDECREF(resolve_leaf);
-    Py_XDECREF(resolve_get);
-    Py_XDECREF(resolve_attr);
-    Py_INCREF(attr);
-    resolve_attr = attr;
-    Py_INCREF(level);
-    Py_INCREF(leaf);
-    Py_INCREF(get);
-    resolve_level = level;
-    resolve_leaf = leaf;
-    resolve_get = get;
+    PyObject *fns[6];
+    if (!PyArg_ParseTuple(args, "OOOOOO", &fns[0], &fns[1], &fns[2], &fns[3], &fns[4], &fns[5])) return NULL;
+    PyObject **slots[6] = {&resolve_level, &resolve_leaf, &resolve_get, &resolve_attr, &resolve_realm, &resolve_name};
+    for (int i = 0; i < 6; i++) {
+        PyObject *previous = *slots[i];
+        Py_INCREF(fns[i]);
+        *slots[i] = fns[i];
+        Py_XDECREF(previous);
+    }
     Py_RETURN_NONE;
 }
 
 static PyObject *wrappers(PyObject *self, PyObject *noargs) {
-    return Py_BuildValue(
-        "{s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
-        "PyImport_ImportModuleLevelObject", (unsigned long long)(uintptr_t)w_import_module_level_object,
-        "PyImport_ImportModuleLevel", (unsigned long long)(uintptr_t)w_import_module_level,
-        "PyImport_Import", (unsigned long long)(uintptr_t)w_import,
-        "PyImport_ImportModule", (unsigned long long)(uintptr_t)w_import_module,
-        "PyImport_ImportModuleNoBlock", (unsigned long long)(uintptr_t)w_import_module_no_block,
-        "PyImport_GetModule", (unsigned long long)(uintptr_t)w_get_module,
-        "PyCapsule_Import", (unsigned long long)(uintptr_t)w_capsule_import,
-        "PyImport_ImportModuleAttr", (unsigned long long)(uintptr_t)w_import_module_attr,
-        "PyImport_ImportModuleAttrString", (unsigned long long)(uintptr_t)w_import_module_attr_string,
-        "PyThreadState_GetDict", (unsigned long long)(uintptr_t)w_thread_state_get_dict);
+    struct { const char *symbol; void *wrapper; int needs; } table[] = {
+        {"PyImport_ImportModuleLevelObject", (void *)w_import_module_level_object, 1},
+        {"PyImport_ImportModuleLevel", (void *)w_import_module_level, 1},
+        {"PyImport_Import", (void *)w_import, 1},
+        {"PyImport_ImportModule", (void *)w_import_module, 1},
+        {"PyImport_ImportModuleNoBlock", (void *)w_import_module_no_block, 1},
+        {"PyImport_GetModule", (void *)w_get_module, 1},
+        {"PyCapsule_Import", (void *)w_capsule_import, 1},
+        {"PyImport_ImportModuleAttr", (void *)w_import_module_attr, 1},
+        {"PyImport_ImportModuleAttrString", (void *)w_import_module_attr_string, 1},
+        {"_PyImport_GetModuleAttr", (void *)w_private_get_module_attr, 1},
+        {"_PyImport_GetModuleAttrString", (void *)w_private_get_module_attr_string, 1},
+        {"PyThreadState_GetDict", (void *)w_thread_state_get_dict, 1},
+        {"_PyThreadState_GetDict", (void *)w_thread_state_get_dict_of, r.thread_dict_of != NULL},
+        {"PyInterpreterState_GetDict", (void *)w_interpreter_state_get_dict, r.interp_dict != NULL},
+        {"PyImport_AddModuleObject", (void *)w_add_module_object, r.add_module_object != NULL},
+        {"PyImport_AddModule", (void *)w_add_module, r.add_module_object != NULL},
+        {"PyImport_AddModuleRef", (void *)w_add_module_ref, r.add_module_object != NULL},
+        {"PyImport_ExecCodeModule", (void *)w_exec_code_module, r.exec_code != NULL},
+        {"PyImport_ExecCodeModuleEx", (void *)w_exec_code_module_ex, r.exec_code != NULL},
+        {"PyImport_ExecCodeModuleWithPathnames", (void *)w_exec_code_module_with_pathnames, r.exec_code != NULL},
+        {"PyImport_ExecCodeModuleObject", (void *)w_exec_code_module_object, r.exec_code_object != NULL},
+        {"_PyImport_SetModule", (void *)w_set_module, r.set_module != NULL},
+        {"_PyImport_SetModuleString", (void *)w_set_module_string, r.set_module != NULL},
+    };
+    PyObject *out = PyDict_New();
+    if (!out) return NULL;
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (!table[i].needs) continue;
+        PyObject *address = PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)table[i].wrapper);
+        if (!address || PyDict_SetItemString(out, table[i].symbol, address) < 0) {
+            Py_XDECREF(address);
+            Py_DECREF(out);
+            return NULL;
+        }
+        Py_DECREF(address);
+    }
+    return out;
 }
 
 static PyMethodDef methods[] = {
-    {"configure", configure, METH_VARARGS, "configure(level, leaf, get, attr, realm): set the Python resolvers"},
-    {"wrappers", wrappers, METH_NOARGS, "{symbol: address of its wrapper}"},
+    {"configure", configure, METH_VARARGS, "configure(level, leaf, get, attr, realm, name): set the Python resolvers"},
+    {"wrappers", wrappers, METH_NOARGS, "{symbol: address of its wrapper} for the symbols this interpreter has"},
     {NULL, NULL, 0, NULL},
 };
 
 static struct PyModuleDef module_def = {PyModuleDef_HEAD_INIT, "_chook", NULL, -1, methods};
 
-PyMODINIT_FUNC PyInit__chook(void) { return PyModule_Create(&module_def); }
+PyMODINIT_FUNC PyInit__chook(void) {
+    load_real();
+    return PyModule_Create(&module_def);
+}

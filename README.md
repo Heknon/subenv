@@ -109,6 +109,30 @@ Python. subenv detects these at sync time:
 | Renamed compiled packages, including ones that import themselves by name from C (Cython, pybind11, numpy, mypyc), on Linux | The same C-level imports on macOS and Windows, or with the hooks off: they reach main's copy |
 | Namespace packages split between main and a realm | Packages that patch the standard library both copies share (gevent, eventlet), and anything listed in `singletons` |
 
+### The boundary, and why it fails closed
+
+A realm is isolated by renaming, so its only ways out are process-wide registries that
+code reaches by name. For Python code those are the import system and the few lookups the
+shims cover. For compiled code they are the C API, and `subenv/capi.py` classifies every
+`Py*` symbol CPython 3.11 to 3.14 exports (2,267 in all) into one of five verdicts:
+
+| Verdict | Meaning | Examples |
+| --- | --- | --- |
+| hooked | reaches a registry by name; the C hooks route it through the caller's realm | `PyImport_ImportModule`, `PyCapsule_Import`, `PyThreadState_GetDict` |
+| isolated | works on objects or handles the caller holds | `PyLong_FromLong`, `PyState_FindModule` |
+| shared | process-wide and the same for both sides by design | `PyGILState_Ensure`, `PySys_GetObject`, codec lookups |
+| warn | changes process-wide state main sees too; allowed and reported | `PyOS_setsig`, `Py_AtExit`, `PyCodec_Register` |
+| block | process-wide state renaming cannot separate | `PyImport_AppendInittab`, embedding functions, CPython's private import functions |
+
+At sync the `c-api` check reads which of these symbols each realm extension imports. A
+blocked symbol, a symbol the table doesn't know, or a hooked symbol without the hooks makes
+the realm fail with the file and the reason. A gap in subenv shows up as a refusal at sync,
+not as a crash later. Families are trusted as a whole only when no member reaches a registry
+by name (`PyLong_*`), so a function a later CPython adds to a risky family (`PyImport_*`,
+`PySys_*`) is unknown until someone classifies it. The tests check that every exported symbol
+of every supported version is classified, and that the hooked symbols are exactly the ones
+the C helper has wrappers for.
+
 Checks run in two stages. **Plan** checks look at names and versions. **Installed** checks
 read the installed files and run a smoke test: a throwaway interpreter imports main's copies
 of the renamed packages, then every module of the realm, and reports realm code bound to
@@ -175,7 +199,7 @@ Each axis is a registry, so a new way to isolate or a new check is an addition, 
 | --- | --- | --- |
 | Isolation tier, install side | `subenv/tiers/` (`register_tier`) | `in-process` |
 | Isolation tier, runtime side | `subenv_runtime/_registry.py` (`register_tier`, a `Realm` subclass) | `in-process` |
-| Check | `subenv/checks/` (`register_check`, stage `plan` or `installed`) | singleton, both-versions, native-code, pth-files, shared-library, rtld-global, smoke |
+| Check | `subenv/checks/` (`register_check`, stage `plan` or `installed`) | singleton, both-versions, native-code, pth-files, shared-library, rtld-global, c-api, smoke |
 | Realm source | `subenv/sources/` (`register_source`) | `declared` |
 | Name-lookup shim | `subenv_runtime/_shims.py` (`SHIMS`) | import_module, find_spec, getLogger |
 
@@ -189,6 +213,13 @@ fails with a clear error when an import map names a tier it doesn't have.
 uv sync
 uv run pytest                          # offline: local wheels and real uv
 SUBENV_NETWORK_TESTS=1 uv run pytest   # adds real PyPI conflicts (requests/urllib3, numpy 1/2)
+```
+
+Supporting a new CPython version means adding its export list and classifying what is new:
+
+```sh
+uv run scripts/cpython_exports.py "$(uv python find 3.15)"   # writes tests/data/cpython-exports-3.15.txt
+uv run pytest tests/test_capi.py                             # lists the symbols no rule covers
 ```
 
 `uv sync` compiles the C helper (`src/subenv_runtime/_chook.c`) in place, so a C compiler is

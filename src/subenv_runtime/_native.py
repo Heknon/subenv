@@ -64,7 +64,7 @@ class _State:
                 self.sites.append((site + os.sep, r))
         self.patched_slots = 0
         self.thread_keys: dict[str, str] = {}
-        _chook.configure(self.resolve_level, self.resolve_leaf, self.resolve_get, self.resolve_attr, self.resolve_realm)
+        _chook.configure(self.resolve_level, self.resolve_leaf, self.resolve_get, self.resolve_attr, self.resolve_realm, self.resolve_name)
 
     # --- resolvers called from C ---------------------------------------------------
     def realm_for(self, path):
@@ -95,6 +95,10 @@ class _State:
     def resolve_get(self, name, caller):
         r = self.realm_for(caller)
         return sys.modules.get((r.qualify(name) if r is not None else None) or name)
+
+    def resolve_name(self, name, caller):
+        r = self.realm_for(caller)
+        return (r.qualify(name) if r is not None else None) or name
 
     def resolve_realm(self, caller):
         r = self.realm_for(caller)

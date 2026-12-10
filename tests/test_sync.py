@@ -178,10 +178,10 @@ PyMODINIT_FUNC PyInit__core(void) {
 """
 
 
-def native_project(tmp_path):
+def native_project(tmp_path, source=LEAKY):
     project = make_project(tmp_path, ["fastdep>=2"], '\n[tool.subenv.realms.native]\nrequires = ["old-native"]\n')
     wheels = project / "wheels"
-    so = compile_extension(LEAKY, "_core", tmp_path / "build")
+    so = compile_extension(source, "_core", tmp_path / "build")
     tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
     for version in ("1.0", "2.0"):
         build_wheel(wheels, "fastdep", version, {"fastdep/__init__.py": f"VERSION = {version!r}\nfrom . import _core\n"},
@@ -209,11 +209,23 @@ def test_c_level_import_resolves_through_realm(tmp_path):
 
 
 @linux_cc
+def test_unsupported_c_api_blocks_in_process(tmp_path):
+    # Holds the address of a function that edits the process-wide built-in module table.
+    source = LEAKY.replace("PyMODINIT_FUNC", "void *subenv_test_keep = (void *)PyImport_AppendInittab;\nPyMODINIT_FUNC", 1)
+    project = native_project(tmp_path, source)
+    proc = subenv(project, "sync", check=False)
+    assert proc.returncode == 1, proc.stdout
+    assert "blocked  fastdep (_core" in proc.stdout
+    assert "uses PyImport_AppendInittab: the built-in module table is process-wide" in proc.stdout
+
+
+@linux_cc
 def test_c_level_import_blocks_without_hooks(tmp_path):
     project = native_project(tmp_path)
     off = {"SUBENV_NO_C_HOOKS": "1"}
     proc = subenv(project, "sync", check=False, env=off)
     assert proc.returncode == 1, proc.stdout
+    assert "need the C import hooks; they are unavailable: turned off by SUBENV_NO_C_HOOKS" in proc.stdout
     assert "blocked  realm code bound to main's copy of a renamed package: _subenv.native.fastdep._core.package is main's fastdep" in proc.stdout
     assert "cannot run in-process" in proc.stdout
     assert not (project / ".venv" / "subenv" / "importmap.json").read_text().count('"native"')

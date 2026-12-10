@@ -3,7 +3,12 @@
 It is optional: without a C compiler subenv still installs, and realms run without C hooks.
 """
 
+import sys
+
 from setuptools import Extension, setup
+
+# Undeclared functions are not in the limited API: fail the build instead of the import.
+STRICT = [] if sys.platform == "win32" else ["-Werror=implicit-function-declaration"]
 
 setup(
     ext_modules=[
@@ -11,6 +16,7 @@ setup(
             "subenv_runtime._chook",
             ["src/subenv_runtime/_chook.c"],
             py_limited_api=True,
+            extra_compile_args=STRICT,
             optional=True,
         )
     ],
