@@ -93,6 +93,7 @@ def fingerprint(ctx: RealmContext, lock_bytes: bytes) -> str:
         "main": relevant,
         "python": list(ctx.interpreter.version),
         "staged": {n: d.version for n, d in ctx.plan.staged.items()},
+        "settings": {k: v for k, v in ctx.project.tool.items() if k != "realms"},  # checks read them
     }
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 

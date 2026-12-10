@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -33,6 +34,7 @@ class SmokeCheck:
                 proc = subprocess.run(
                     [str(ctx.interpreter.executable), "-m", "subenv_runtime._smoke", str(req)],
                     capture_output=True, text=True, timeout=TIMEOUT, cwd=tmp,
+                    env={**os.environ, "SUBENV_GUARD": "log"},  # count process-wide calls, refuse none
                 )
             except subprocess.TimeoutExpired:
                 return [Finding(self.name, "warning", f"smoke test did not finish in {TIMEOUT}s; the realm is unverified")]
@@ -68,9 +70,59 @@ class SmokeCheck:
         errors = [f"{x['module']}: {x['error']}" for x in report["errors"] if x["module"] not in roots]
         if errors:
             out.append(Finding(self.name, "info", f"{len(errors)} realm module(s) did not import here (often platform-specific): {_summary(errors)}"))
-        if not any(f.level != "info" for f in out):
+        out.extend(_process_findings(self.name, report, process_state_policy(ctx.project)))
+        if not any(f.level not in ("info", "note") for f in out):
             out.insert(0, Finding(self.name, "info", f"imported {report['imported']} realm modules next to main's copies, no leaks"))
         return out
+
+
+def process_state_policy(project) -> str:
+    """[tool.subenv] process-state: "warn" (default) reports changes to process-wide state, "block" refuses them."""
+    from ..errors import SubenvError
+
+    value = project.tool.get("process-state", "warn")
+    if value not in ("warn", "block"):
+        raise SubenvError(f'[tool.subenv] process-state is {value!r}; use "warn" or "block"')
+    return value
+
+
+def _process_findings(check: str, report: dict, policy: str) -> list[Finding]:
+    """Changes are the realm's effect on main, as if it were installed there; the policy decides.
+
+    A change is what the before-and-after snapshot saw, or a call the guard saw to state the
+    snapshot cannot read (the C library's and random's generators, malloc's tuning). Other
+    calls that left no trace (set a variable, then restore it) are notes.
+    """
+    from ..process_state import BY_KEY, UNOBSERVED
+
+    out = []
+    for suffix, when, walk in (("", "importing the realm", False),
+                               ("_walk", "importing the rest of its modules (tests, tools)", True)):
+        changed: dict[str, list[str]] = {}
+        for change in report.get("process_changes" + suffix, ()):
+            changed.setdefault(change["category"], []).append(change["detail"])
+        restored: dict[str, list[str]] = {}
+        for call in report.get("process_calls" + suffix, ()):
+            category = call["category"]
+            if category in changed or category in UNOBSERVED:
+                changed.setdefault(category, []).append(call["detail"])
+            else:
+                restored.setdefault(category, []).append(call["detail"])
+        for category, details in changed.items():
+            what = BY_KEY[category].what if category in BY_KEY else category
+            verb = "replaces parts of" if category == "stdlib-patch" else "changes"
+            if walk:
+                out.append(Finding(check, "note", f"{when} {verb} {what}: {_summary(details)}"))
+                continue
+            message = f"{when} {verb} {what}, for main too: {_summary(details)}"
+            if policy == "block":
+                out.append(Finding(check, "blocker", message + " ([tool.subenv] process-state = \"block\")", IN_PROCESS))
+            else:
+                out.append(Finding(check, "warning", message))
+        for category, details in restored.items():
+            what = BY_KEY[category].what if category in BY_KEY else category
+            out.append(Finding(check, "note", f"{when} {_summary(details)} and leaves {what} as it was"))
+    return out
 
 
 register_check(SmokeCheck())

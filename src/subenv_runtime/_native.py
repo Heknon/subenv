@@ -7,6 +7,9 @@ module loads it without running its init, then points the GOT slots it uses for 
 called it and resolves the name through that object's realm, as Node resolves ``require``
 through the requesting file. Code outside realms keeps calling CPython directly.
 
+The same patching installs the run-time guard's wrappers for C library functions that
+change process-wide state when ``SUBENV_GUARD`` is set (see ``_guard``).
+
 Set ``SUBENV_NO_C_HOOKS=1`` to turn this off.
 """
 
@@ -49,6 +52,16 @@ class _State:
         self.registry = registry
         self.chook = _chook
         self.targets = _chook.wrappers()
+        self.guard_symbols = set()
+        from . import _guard
+
+        if _guard.mode():
+            names = _guard.realm_names()
+            self.guard_index = {name: i for i, name in enumerate(names)}
+            _chook.guard_configure(_guard.mode(), names)
+            guard = _chook.guard_wrappers()
+            self.guard_symbols = set(guard)
+            self.targets = {**guard, **self.targets}
         self.ctypes = ctypes
         self.page = mmap.PAGESIZE
         libc = ctypes.CDLL(None, use_errno=True)
@@ -181,6 +194,8 @@ class _State:
             self.patched_slots += 1
         for p in touched & ro_pages:
             self.mprotect(p, page, 1)  # PROT_READ, as RELRO left it
+        if any(symbol in self.guard_symbols for _offset, symbol in info.slots):
+            self.chook.guard_register(base + info.slots[0][0], self.guard_index[self.realm_for(path).name])
 
     def prepare_extension(self, origin):
         """Load ``origin`` without initializing it and hook it, before CPython runs its init."""

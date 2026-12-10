@@ -14,7 +14,8 @@ setup(
     ext_modules=[
         Extension(
             "subenv_runtime._chook",
-            ["src/subenv_runtime/_chook.c"],
+            ["src/subenv_runtime/_chook.c", "src/subenv_runtime/_guard.c"],
+            depends=["src/subenv_runtime/_guard.h"],
             py_limited_api=True,
             extra_compile_args=STRICT,
             optional=True,

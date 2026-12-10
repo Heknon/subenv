@@ -14,6 +14,7 @@
 #endif
 #include <Python.h>
 #include <stdint.h>
+#include "_guard.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -456,6 +457,12 @@ static PyObject *wrappers(PyObject *self, PyObject *noargs) {
 static PyMethodDef methods[] = {
     {"configure", configure, METH_VARARGS, "configure(level, leaf, get, attr, realm, name): set the Python resolvers"},
     {"wrappers", wrappers, METH_NOARGS, "{symbol: address of its wrapper} for the symbols this interpreter has"},
+#ifndef _WIN32
+    {"guard_wrappers", guard_wrappers, METH_NOARGS, "{C library symbol: address of its guard wrapper}"},
+    {"guard_configure", guard_configure, METH_VARARGS, "guard_configure(mode, realm names): 0 off, 1 log, 2 warn, 3 deny"},
+    {"guard_register", guard_register, METH_VARARGS, "guard_register(address in object, realm index)"},
+    {"guard_events", guard_events, METH_NOARGS, "[(realm, function, category, calls)] seen by the guard"},
+#endif
     {NULL, NULL, 0, NULL},
 };
 

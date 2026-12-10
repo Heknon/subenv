@@ -311,6 +311,9 @@ def install(map_path):
     reg.map_path = map_path
     if reg.by_name:
         sys.meta_path.insert(0, SubenvFinder(reg))
+        from . import _guard
+
+        _guard.install(reg)
     _registry = reg
     return reg
 

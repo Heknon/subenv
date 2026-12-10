@@ -242,3 +242,21 @@ def test_declared_singleton_blocks(tmp_path):
     proc = subenv(project, "sync", check=False)
     assert proc.returncode == 1
     assert "dep is listed in [tool.subenv] singletons" in proc.stdout
+
+
+@linux_cc
+def test_process_wide_changes_reported_and_blockable(tmp_path):
+    # The realm's extension reseeds the C library's generator when it loads: main shares that.
+    source = LEAKY.replace("#include <Python.h>", "#include <Python.h>\n#include <stdlib.h>", 1)
+    source = source.replace("PyObject *m = PyModule_Create(&def);", "srand(1);\n    PyObject *m = PyModule_Create(&def);", 1)
+    project = native_project(tmp_path, source)
+    proc = subenv(project, "sync")
+    assert "realm native  tier: in-process" in proc.stdout
+    assert "code that can change the C library's random state: fastdep (_core" in proc.stdout
+    assert "importing the realm changes the C library's random state, for main too: calls srand() (C library)" in proc.stdout
+
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text().replace("[tool.subenv.realms.native]", '[tool.subenv]\nprocess-state = "block"\n\n[tool.subenv.realms.native]', 1))
+    proc = subenv(project, "sync", check=False)
+    assert proc.returncode == 1, proc.stdout
+    assert 'calls srand() (C library) ([tool.subenv] process-state = "block")' in proc.stdout

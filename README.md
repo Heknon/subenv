@@ -38,6 +38,7 @@ Realms are declared in `pyproject.toml`:
 ```toml
 [tool.subenv]
 singletons = ["torch"]            # never duplicate these in one process (optional)
+process-state = "warn"            # or "block": refuse realms whose import changes process-wide state
 
 [tool.subenv.realms.legacy-sdk]
 requires = ["legacy-sdk>=3"]
@@ -140,6 +141,46 @@ main's copy, modules registered under main's names, and realm packages that fail
 A blocked realm makes `subenv sync` fail with the reasons. `isolation = "in-process"` forces
 it anyway and keeps the findings in the report.
 
+### Process-wide state
+
+Some state a process has exactly once, so renaming can't split it: signal handlers, the
+environment, the working directory and umask, the C locale, exit callbacks, ids and limits,
+the C library's and `random`'s generators, malloc's tuning, interpreter hooks (`sys.settrace`,
+`sys.excepthook`, `sys.stdout`), the root logger, and the standard library both sides
+import. A realm that changes these changes them for main too, exactly as the package would
+if main installed it, so this is reported rather than refused. subenv finds it three ways
+(the table is `subenv/process_state.py`):
+
+1. **Where the code could.** The `process-state` check reads the C library functions each
+   realm shared object imports (`setenv`, `sigaction`, `srand`...) and scans the realm's
+   Python source for the calls, assignments and mutations that change this state, resolving
+   imports (`from os import environ`), and for assignments into standard-library modules.
+   Test code is skipped. Code being present says little (libgfortran has `chdir()` for
+   Fortran's `CHDIR`), so these are notes.
+2. **What importing the realm did.** The smoke test snapshots this state before and after
+   importing the realm's packages, and counts the guard's calls (below) in between. A change
+   is a warning; with `process-state = "block"` it blocks the realm. A call that left
+   nothing changed (numpy 1.26 sets `OPENBLAS_MAIN_FREE` while it imports, then removes it)
+   is a note, unless the snapshot can't read that state (the random generators, malloc),
+   where the call is the evidence. What the rest of the realm's modules (tests, tools) change
+   is a note.
+3. **What it does at run time.** `SUBENV_GUARD` watches realm code while the app runs:
+
+   | `SUBENV_GUARD` | Effect |
+   | --- | --- |
+   | `off` (default) | nothing is installed |
+   | `log` | counts calls; `subenv_runtime.process_events()` lists them by realm |
+   | `warn` | also reports the first call of each function from each realm on stderr |
+   | `deny` | refuses them: C functions fail with `EPERM` as they would on error, Python calls raise `PermissionError` |
+
+   C library calls are caught in realm shared objects' import tables, next to the C import
+   hooks (Linux). Python calls are caught by wrapping the standard library functions that
+   change this state, and by an audit hook for `os.chdir`, `os.putenv` and `os.unsetenv`
+   (which `os.environ` uses). Each call is attributed to the calling code's realm; main's
+   own calls pass straight through. Assignments (`sys.excepthook = ...`) can't be
+   intercepted; the snapshot sees those. `deny` is strict: numpy 1.26's set-then-remove of
+   an environment variable is refused, and so is its import.
+
 Tried on Linux, CPython 3.12, old version in a realm next to the new one in main: each syncs
 in-process with no leaks, and both versions run (compute, raise and catch their own errors,
 pickle) in one interpreter.
@@ -155,6 +196,10 @@ pickle) in one interpreter.
 | cryptography 41 (Rust, cffi) | cryptography 51 | 74 |
 | lxml 4.9 | lxml 6.2 | 24 |
 | protobuf 3.20 | protobuf 7.37 | 44 |
+
+Two of these change process-wide state on import, which main would see with the old version
+installed too, and get a warning: pyarrow 14 registers an exit callback, and pydantic 1.10's
+Cython modules replace `inspect.isgenerator`.
 
 On macOS and Windows the compiled ones are blocked, because their C code imports by name.
 
@@ -173,9 +218,9 @@ realm_urllib3 = subenv_runtime.realm("legacy").import_module("urllib3")
 
 Other limits:
 
-- Other process-wide state below Python is still shared: C library globals (one libxml2 if
-  both copies link the system one), signal handlers, `atexit`, environment variables. The
-  smoke test can't see these; the shared-library and `RTLD_GLOBAL` checks cover the common case.
+- Process-wide state is shared (see above): subenv reports and can refuse changes to it, not
+  separate it. C library globals are shared too when both copies link one system library
+  (one libxml2); the shared-library and `RTLD_GLOBAL` checks cover the common case.
 - A lookup by name made through a helper in the main environment (a plugin loader, Django's
   `import_string`) is attributed to main. So is `sys.modules["name"]`; for example
   `requests.packages.urllib3` aliases main's copy, and the smoke test reports it as a warning.

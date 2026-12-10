@@ -17,7 +17,7 @@ from .sync import SyncOptions, SyncResult, sync
 from .tomlw import _key, _value
 from .uv import Uv
 
-LEVEL_LABEL = {"info": "ok", "warning": "warning", "blocker": "blocked"}
+LEVEL_LABEL = {"info": "ok", "note": "note", "warning": "warning", "blocker": "blocked"}
 
 
 def _print_realm(name: str, tier: str | None, owners, private: dict[str, str], shared, findings,

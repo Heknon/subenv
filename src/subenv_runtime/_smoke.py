@@ -79,6 +79,13 @@ def run(request):
         except Exception:
             pass
 
+    from . import _guard, _process
+
+    realm.activate()  # subenv's own shims are not the realm's doing
+    _process.snapshot()  # imports what the snapshot reads, so the baseline below is stable
+    baseline = _process.snapshot()
+    calls_baseline = _guard.events()
+
     def resolvable(missing):
         top = missing.split(".")[0]
         if top == QUALIFIED_ROOT:
@@ -117,10 +124,20 @@ def run(request):
                 continue
             visit(f"{modname}.{info.name}")
 
-    for prefix in realm.plain:
-        visit(prefix)
-    for prefix in realm.qualified:
-        visit(realm.qualified_prefix + prefix)
+    # What an application does: import the realm's packages. Then everything else.
+    roots = [*realm.plain, *(realm.qualified_prefix + p for p in realm.qualified)]
+    for name in roots:
+        try:
+            importlib.import_module(name)
+        except BaseException:  # noqa: BLE001 - visit() below records it
+            pass
+    after_roots, calls_after_roots = _process.snapshot(), _guard.events()
+    report["process_changes"] = _process.diff(baseline, after_roots)
+    report["process_calls"] = _process.calls(calls_baseline, calls_after_roots, realm.name)
+    for name in roots:
+        visit(name)
+    report["process_changes_walk"] = _process.diff(after_roots, _process.snapshot())
+    report["process_calls_walk"] = _process.calls(calls_after_roots, _guard.events(), realm.name)
 
     for key, module in list(sys.modules.items()):
         if not isinstance(module, types.ModuleType):

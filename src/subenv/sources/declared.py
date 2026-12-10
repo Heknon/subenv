@@ -5,7 +5,7 @@ from __future__ import annotations
 from . import RealmSpec, register_source
 from ..errors import SubenvError
 
-TOOL_KEYS = {"realms", "singletons"}
+TOOL_KEYS = {"realms", "singletons", "process-state"}
 REALM_KEYS = {"requires", "isolation"}
 
 

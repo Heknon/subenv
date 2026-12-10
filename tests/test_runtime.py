@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import shutil
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -492,3 +494,77 @@ def test_extension_compiled_names_stay_in_realm(env, tmp_path):
         map_path=map_path, main_site=main,
     )
     assert proc.stdout.strip() == "_subenv.old_sdk.dep._reg False"
+
+
+PROCESS_EXT = """
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <errno.h>
+static PyObject *touch(PyObject *self, PyObject *value) {
+    /* process-wide changes a realm's native code can make */
+    int env = setenv("SUBENV_GUARD_TEST", PyUnicode_AsUTF8(value), 1);
+    int env_errno = env ? errno : 0;
+    int sig = signal(SIGUSR2, SIG_IGN) == SIG_ERR;
+    srand(7);
+    return Py_BuildValue("(iiis)", env, env_errno, sig, getenv("SUBENV_GUARD_TEST"));
+}
+static PyMethodDef methods[] = {{"touch", touch, METH_O, NULL}, {NULL, NULL, 0, NULL}};
+static struct PyModuleDef def = {PyModuleDef_HEAD_INIT, "_proc", NULL, -1, methods};
+PyMODINIT_FUNC PyInit__proc(void) { return PyModule_Create(&def); }
+"""
+
+GUARD_SCRIPT = """
+    import os, signal, sys, subenv_runtime, old_sdk
+    import _subenv.old_sdk.dep._proc as realm_proc
+    import dep._proc as main_proc
+    print(main_proc.touch("main"))
+    print(realm_proc.touch("realm"))
+    signal.signal(signal.SIGUSR1, signal.SIG_IGN)  # main's own call
+    try:
+        old_sdk.process_wide()
+        print("allowed")
+    except PermissionError as e:
+        print("refused", e)
+    print(sorted((e["layer"], e["function"], e["category"]) for e in subenv_runtime.process_events()))
+"""
+
+
+@needs_cc
+@needs_hooks
+@pytest.mark.parametrize("mode", ["off", "log", "warn", "deny"])
+def test_guard_attributes_and_refuses_process_wide_calls(env, tmp_path, mode):
+    map_path, main = env
+    realm_site = map_path.parent / "realms" / "old" / "site"
+    compile_extension(PROCESS_EXT, "_proc", main / "dep")
+    compile_extension(PROCESS_EXT, "_proc", realm_site / "dep")
+    init = realm_site / "old_sdk" / "__init__.py"
+    init.write_text(init.read_text() + textwrap.dedent("""
+        def process_wide():
+            import os, signal
+            signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+            os.environ["SUBENV_GUARD_TEST"] = "py"
+    """))
+    proc = run_python(GUARD_SCRIPT, map_path=map_path, main_site=main, env={"SUBENV_GUARD": mode})
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "(0, 0, 0, 'main')"  # main is never guarded
+    events = eval(lines[3])
+    realm_c = [("c", "setenv", "environment"), ("c", "signal", "signals"), ("c", "srand", "c-random")]
+    realm_py = [("python", "os.putenv", "environment"), ("python", "signal.signal", "signals")]
+    if mode == "off":
+        assert lines[1:3] == ["(0, 0, 0, 'realm')", "allowed"] and events == []
+        return
+    if mode == "deny":
+        assert lines[1] == f"(-1, {errno.EPERM}, 1, 'main')"
+        assert lines[2].startswith("refused subenv: realm 'old-sdk' may not call signal.signal()")
+        assert events == realm_c + [("python", "signal.signal", "signals")]
+    else:
+        assert lines[1:3] == ["(0, 0, 0, 'realm')", "allowed"]
+        assert events == realm_c + realm_py
+    reported = [l for l in proc.stderr.splitlines() if l.startswith("subenv: realm")]
+    if mode == "log":
+        assert reported == []
+    else:
+        assert any("_proc" in l and "setenv()" in l for l in reported)
+        assert len(reported) == len(set(reported))  # once per function
