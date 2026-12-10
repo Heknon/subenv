@@ -12,7 +12,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: Heknon/project-kit/.github/workflows/preview.yml@5708c31ea8c6e30b7027ac7e33393a88000b2ce7 # 5708c31
+    uses: Heknon/project-kit/.github/workflows/preview.yml@88c3851f7c137a12eb9ca0ad2327b0d7ca4199f1 # 88c3851
     with:
       directory: site
     secrets: inherit
