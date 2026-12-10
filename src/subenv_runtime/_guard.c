@@ -10,7 +10,7 @@
 #define Py_LIMITED_API 0x030B0000
 #endif
 #define PY_SSIZE_T_CLEAN
-#ifndef _WIN32
+#ifdef __linux__
 #define _GNU_SOURCE
 #include <Python.h>
 #include <errno.h>

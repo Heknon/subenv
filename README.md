@@ -20,11 +20,13 @@ After that, one interpreter runs requests 2.28 on urllib3 1.26 while the project
 uses urllib3 2.x.
 
 Status: alpha. Only the in-process tier exists; see [What runs in-process](#what-runs-in-process).
+Linux wheels include the C helper for compiled realms; on macOS and Windows subenv installs as
+pure Python and realms with compiled code that imports from C are blocked at sync.
 
 ## Install and use
 
 ```sh
-uv tool install git+https://github.com/Heknon/subenv   # not on PyPI yet
+uv tool install subenv
 subenv add "legacy-sdk>=3"      # new realm; removes it from [project.dependencies]
 subenv sync                     # uv sync, then every realm
 subenv sync --locked            # CI: fail if any lockfile would change
@@ -271,3 +273,8 @@ uv run pytest tests/test_capi.py                             # lists the symbols
 needed for the hook tests.
 
 The runtime tests run against every CPython from 3.11 to 3.14 found on the machine.
+
+Releasing: set `__version__` in `src/subenv/__init__.py`, merge, then tag that commit
+`v<version>` and push the tag. The Release workflow builds the sdist, a pure-Python wheel and
+abi3 Linux wheels (manylinux and musllinux, x86_64 and aarch64), and publishes them to PyPI
+through trusted publishing.

@@ -1,16 +1,37 @@
 [project]
 name = "subenv"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Per-package dependency realms for uv: install conflicting dependencies side by side."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ori Harel" }]
 requires-python = ">=3.11"
 dependencies = []
+keywords = ["uv", "dependencies", "dependency-conflicts", "isolation", "packaging", "virtualenv"]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: C",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: Software Development :: Build Tools",
+    "Topic :: System :: Software Distribution",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Heknon/subenv"
+Source = "https://github.com/Heknon/subenv"
+Issues = "https://github.com/Heknon/subenv/issues"
 
 [project.scripts]
 subenv = "subenv.cli:main"
@@ -19,12 +40,23 @@ subenv = "subenv.cli:main"
 dev = ["pytest>=8"]
 
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["subenv", "subenv.*", "subenv_runtime"]
+
+[tool.setuptools.dynamic]
+version = { attr = "subenv.__version__" }
+
+[tool.setuptools.exclude-package-data]
+subenv_runtime = ["*.c", "*.h"]
+
+[tool.cibuildwheel]
+build = "cp311-*"  # one abi3 wheel per platform serves CPython 3.11 and later
+skip = "*-win32 *-manylinux_i686 *-musllinux_i686"
+test-command = "python -c \"import subenv, subenv_runtime._chook as c; assert c.wrappers()\""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
