@@ -29,7 +29,7 @@ jobs:
       # Platforms without a binary wheel (macOS, Windows) install this one; the C hooks are Linux-only.
       - run: SUBENV_PURE=1 uv build --wheel
       - run: uvx twine check --strict dist/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-sdist
           path: dist/*
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pypa/cibuildwheel@v4.3.5
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.runner }}
           path: wheelhouse/*.whl
