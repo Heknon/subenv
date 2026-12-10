@@ -13,7 +13,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: Heknon/project-kit/.github/workflows/deploy.yml@fcbb35afbe0c9ca383951fa244061b4a5a8d758d # fcbb35a
+    uses: Heknon/project-kit/.github/workflows/deploy.yml@f739fcfafaa529004a71ebd3ffeb51d4550bb890 # f739fcf
     with:
       production-branch: master
       directory: site
