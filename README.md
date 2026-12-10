@@ -275,6 +275,6 @@ needed for the hook tests.
 The runtime tests run against every CPython from 3.11 to 3.14 found on the machine.
 
 Releasing: set `__version__` in `src/subenv/__init__.py`, merge, then tag that commit
-`v<version>` and push the tag. The Release workflow builds the sdist, a pure-Python wheel and
+`v<version>` and push the tag (or run the Release workflow on `master` with "publish" checked). The Release workflow builds the sdist, a pure-Python wheel and
 abi3 manylinux wheels (x86_64 and aarch64; musl and other platforms get the pure-Python wheel), and publishes them to PyPI
 through trusted publishing.
