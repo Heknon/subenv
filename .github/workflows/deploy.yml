@@ -1,0 +1,20 @@
+# Managed by project-kit (kit sync). docs: https://github.com/Heknon/project-kit/blob/main/docs/contract.md
+# Pushes to dev deploy dev; pushes to master deploy production.
+name: Deploy
+
+on:
+  push:
+    branches: [dev, master]
+    paths: ["site/**", "!site/**/*.md"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      id-token: write
+    uses: Heknon/project-kit/.github/workflows/deploy.yml@5708c31ea8c6e30b7027ac7e33393a88000b2ce7 # 5708c31
+    with:
+      production-branch: master
+      directory: site
+    secrets: inherit
