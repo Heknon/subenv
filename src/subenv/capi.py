@@ -95,7 +95,7 @@ RULES: list[tuple[str, str, str]] = [
     (r"PyOS_setsig|PySignal_SetWakeupFd|_Py_RestoreSignals", WARN, "signal handlers are process-wide"),
     (r"PyCodec_(Register|Unregister|RegisterError)", WARN,
      "the codec registry is process-wide: a codec registered here is visible to main"),
-    (r"PySys_(SetObject|AddAuditHook|SetArgv|SetArgvEx|SetPath|AddWarnOption|AddWarnOptionUnicode"
+    (r"_?PySys_(SetObject|SetAttr|AddAuditHook|SetArgv|SetArgvEx|SetPath|AddWarnOption|AddWarnOptionUnicode"
      r"|ResetWarnOptions|AddXOption)", WARN, "changes interpreter-wide sys state, as Python code setting it would"),
     (r"PyOS_(InputHook|ReadlineFunctionPointer)|PyFile_SetOpenCodeHook|PyRefTracer_SetTracer"
      r"|PyType_AddWatcher|PyDict_AddWatcher|PyFunction_AddWatcher|PyCode_AddWatcher|PyContext_AddWatcher"
@@ -154,7 +154,7 @@ RULES: list[tuple[str, str, str]] = [
      r"|Sigset_Converter|Uid_Converter|Gid_Converter|closerange|dup|fopen_obj|wfopen|open|open_noraise"
      r"|read|write|write_noraise|fstat|fstat_noraise|stat|wgetcwd|wreadlink|wrealpath|normpath"
      r"|get_blocking|set_blocking|get_inheritable|set_inheritable|set_inheritable_async_safe|IsValidFD"
-     r"|FdIsInteractive|UniversalNewlineFgetsWithSize|SourceAsString|FreeCharPArray)", SHARED,
+     r"|FdIsInteractive|UniversalNewlineFgetsWithSize|SourceAsString|FreeCharPArray|GetBuiltWithAssert|strerror)", SHARED,
      "the interpreter and process"),
     # --- objects -------------------------------------------------------------------------
     (r"PyState_(AddModule|FindModule|RemoveModule)|_PyState_AddModule", ISOLATED,

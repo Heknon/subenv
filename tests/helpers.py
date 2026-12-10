@@ -119,5 +119,6 @@ def compile_extension(src: str, module: str, out_dir: Path, python: str = sys.ex
     c = out_dir / f"{module}.c"
     c.write_text(textwrap.dedent(src))
     so = out_dir / f"{module}{info['suffix']}"
-    subprocess.check_call(["cc", "-shared", "-fPIC", "-O0", f"-I{info['inc']}", str(c), "-o", str(so)])
+    flags = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
+    subprocess.check_call(["cc", "-shared", "-fPIC", "-O0", *flags, f"-I{info['inc']}", str(c), "-o", str(so)])
     return so

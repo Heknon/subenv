@@ -276,5 +276,5 @@ The runtime tests run against every CPython from 3.11 to 3.14 found on the machi
 
 Releasing: set `__version__` in `src/subenv/__init__.py`, merge, then tag that commit
 `v<version>` and push the tag. The Release workflow builds the sdist, a pure-Python wheel and
-abi3 Linux wheels (manylinux and musllinux, x86_64 and aarch64), and publishes them to PyPI
+abi3 manylinux wheels (x86_64 and aarch64; musl and other platforms get the pure-Python wheel), and publishes them to PyPI
 through trusted publishing.

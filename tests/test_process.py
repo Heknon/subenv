@@ -52,22 +52,22 @@ def test_guard_tables_follow_the_static_table():
 
 def test_snapshot_diff_names_each_change(tmp_path):
     before = _process.snapshot()
-    old_cwd, old_handler = os.getcwd(), signal.getsignal(signal.SIGUSR1)
+    old_cwd, old_handler = os.getcwd(), signal.getsignal(signal.SIGTERM)
     old_mask = os.umask(0o077)
     try:
         os.environ["SUBENV_SNAPSHOT_TEST"] = "1"
         os.chdir(tmp_path)
-        signal.signal(signal.SIGUSR1, lambda *a: None)
+        signal.signal(signal.SIGTERM, lambda *a: None)
         changes = _process.diff(before, _process.snapshot())
     finally:
         os.umask(old_mask)
         os.chdir(old_cwd)
-        signal.signal(signal.SIGUSR1, old_handler)
+        signal.signal(signal.SIGTERM, old_handler)
         del os.environ["SUBENV_SNAPSHOT_TEST"]
     assert {"category": "environment", "detail": "SUBENV_SNAPSHOT_TEST set"} in changes
     assert {"category": "working-directory", "detail": "cwd changed"} in changes
     assert {"category": "working-directory", "detail": "umask changed"} in changes
-    assert {"category": "signals", "detail": "handler for SIGUSR1 replaced"} in changes
+    assert {"category": "signals", "detail": "handler for SIGTERM replaced"} in changes
     assert _process.diff(before, _process.snapshot()) == []
 
 

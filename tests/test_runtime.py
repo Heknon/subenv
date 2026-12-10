@@ -355,7 +355,9 @@ PyMODINIT_FUNC PyInit__speed(void) {{
 }}
 """
 
-needs_cc = pytest.mark.skipif(not shutil.which("cc"), reason="needs a C compiler")
+needs_cc = pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("cc"), reason="needs a C compiler that builds extensions with cc"
+)
 needs_hooks = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="C import hooks are Linux-only")
 
 

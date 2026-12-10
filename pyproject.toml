@@ -55,7 +55,7 @@ subenv_runtime = ["*.c", "*.h"]
 
 [tool.cibuildwheel]
 build = "cp311-*"  # one abi3 wheel per platform serves CPython 3.11 and later
-skip = "*-win32 *-manylinux_i686 *-musllinux_i686"
+skip = ["*-win32", "*-manylinux_i686", "*-musllinux_*"]
 test-command = "python -c \"import subenv, subenv_runtime._chook as c; assert c.wrappers()\""
 
 [tool.pytest.ini_options]

@@ -36,6 +36,8 @@ def subenv(project: Path, *args: str, check: bool = True, env: dict | None = Non
 
 
 def venv_python(project: Path) -> str:
+    if sys.platform == "win32":
+        return str(project / ".venv" / "Scripts" / "python.exe")
     return str(project / ".venv" / "bin" / "python")
 
 
