@@ -11,7 +11,8 @@ guard watches what it actually does:
   Python calls raise ``PermissionError``.
 
 C library calls are caught in realm shared objects' import tables, next to the C import
-hooks (Linux). Python calls are caught by wrapping the functions in the standard library
+hooks (glibc's functions on Linux, libSystem's on macOS, the C runtime's and Win32's on
+Windows). Python calls are caught by wrapping the functions in the standard library
 modules that change this state and, for ``os.chdir``, ``os.putenv`` and ``os.unsetenv``
 (which ``os.environ`` uses), by an audit hook. Calls are attributed to the realm of the
 calling code; main's own calls pass straight through.
