@@ -37,6 +37,25 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest -q -rs
 
+  real-packages:
+    # Real wheels from PyPI: requests on urllib3 1 next to urllib3 2, numpy 1 next to numpy 2.
+    name: Real packages, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - run: uv python install 3.12
+      - run: uv sync --locked
+      - run: uv run pytest -q -rs tests/test_network.py
+        env:
+          SUBENV_NETWORK_TESTS: "1"
+
   package:
     name: Build and check the package
     runs-on: ubuntu-latest

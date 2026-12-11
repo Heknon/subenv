@@ -36,13 +36,11 @@ def test_local_interpreters_are_classified(python):
     assert unknown == [], f"CPython {version} at {python}"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="C import hooks are Linux-only")
 def test_hooks_and_table_agree():
     """A symbol is 'hooked' exactly when the helper has a wrapper for it on this interpreter."""
-    from subenv_runtime import _chook
-
-    version = "%d.%d" % sys.version_info[:2]
-    exported = set((DATA / f"cpython-exports-{version}.txt").read_text().split())
+    _chook = pytest.importorskip("subenv_runtime._chook")
+    _version, exported = interpreter_exports(sys.executable)
+    assert exported, "found no exports for this interpreter"
     hooked = {s for s in exported if capi.classify(s).kind == capi.HOOKED}
     assert set(_chook.wrappers()) & exported == hooked
 
