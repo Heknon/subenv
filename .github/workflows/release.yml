@@ -32,7 +32,7 @@ jobs:
           version=$(uv run --no-project python -c 'import re; print(re.search(r"__version__ = \"(.+)\"", open("src/subenv/__init__.py").read())[1])')
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in src/subenv/__init__.py. Tag v$version instead."; exit 1; }
       - run: uv build --sdist
-      # Platforms without a binary wheel (macOS, Windows) install this one; the C hooks are Linux-only.
+      # Platforms without a binary wheel (musl Linux, 32-bit) install this one, without C hooks.
       - run: SUBENV_PURE=1 uv build --wheel
       - run: uvx twine check --strict dist/*
       - uses: actions/upload-artifact@v7
@@ -41,14 +41,17 @@ jobs:
           path: dist/*
 
   wheels:
-    name: Linux wheels (${{ matrix.runner }})
+    name: Wheels (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest, windows-11-arm]
     steps:
       - uses: actions/checkout@v7
       - uses: pypa/cibuildwheel@v4.3.5
+        env:
+          # macos-latest is Apple silicon; it builds the Intel wheel too and tests it under Rosetta.
+          CIBW_ARCHS_MACOS: arm64 x86_64
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.runner }}
