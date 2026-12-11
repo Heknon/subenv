@@ -257,7 +257,7 @@ isolation = "auto"                # auto | in-process</pre></div>
     <thead><tr><th>Realm</th><th>Main</th><th class="n">Modules imported</th></tr></thead>
     <tbody id="tried"></tbody>
   </table></div>
-  <p class="note">These runs were on Linux. On macOS and Windows the same C-level calls are hooked through dyld's symbol pointers and the import address table, and the test suite runs them on both.</p>
+  <p class="note">CI also runs numpy 1.26 next to numpy 2 and requests on urllib3 1 next to urllib3 2 on macOS and Windows, from the real PyPI wheels.</p>
 </section>
 
 <section id="process-state">

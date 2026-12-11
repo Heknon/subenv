@@ -189,7 +189,8 @@ if main installed it, so this is reported rather than refused. subenv finds it t
 
 Tried on Linux, CPython 3.12, old version in a realm next to the new one in main: each syncs
 in-process with no leaks, and both versions run (compute, raise and catch their own errors,
-pickle) in one interpreter.
+pickle) in one interpreter. CI runs the numpy and requests pairs on Linux, macOS and Windows
+(`tests/test_network.py`).
 
 | Realm | Main | Realm modules imported by the smoke test |
 | --- | --- | --- |
