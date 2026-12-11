@@ -54,11 +54,11 @@ _OBJECT_FAMILIES = (
     "ClassMethod", "StaticMethod", "Super", "Range", "RangeIter", "Zip", "Map", "Filter", "Enum",
     "Reversed", "Ellipsis", "NotImplemented", "None", "BaseObject", "Module", "ModuleDef", "ModuleSpec",
     "Marshal", "File", "StdPrinter", "Accu", "Arena", "Stack", "Trash", "Namespace", "ObjectArray",
-    "Union", "Template", "Interpolation", "Pickle", "FrameLocalsProxy", "Frame", "Code",
+    "Union", "Template", "Interpolation", "Pickle", "FrameLocalsProxy", "Frame", "Code", "WindowsConsoleIO",
 )
 _OBJECT_PRIVATE = (
     "Dealloc", "IncRef", "DecRef", "NewReference", "NewReferenceNoTotal", "ForgetReference",
-    "ResurrectReference", "SetImmortal", "SetImmortalUntracked", "SetRefcnt", "NoneStruct",
+    "ResurrectReference", "NegativeRefcount", "RefTotal", "SetImmortal", "SetImmortalUntracked", "SetRefcnt", "NoneStruct",
     "TrueStruct", "FalseStruct", "EllipsisObject", "NotImplementedStruct", "HashDouble", "HashBytes",
     "HashPointer", "HashPointerRaw", "BuildValue_SizeT", "VaBuildValue_SizeT", "VaBuildStack",
     "VaBuildStack_SizeT", "CheckFunctionResult", "Check_ArgsIterable", "FunctionAttributeOffsets",
@@ -154,7 +154,8 @@ RULES: list[tuple[str, str, str]] = [
      r"|Sigset_Converter|Uid_Converter|Gid_Converter|closerange|dup|fopen_obj|wfopen|open|open_noraise"
      r"|read|write|write_noraise|fstat|fstat_noraise|stat|wgetcwd|wreadlink|wrealpath|normpath"
      r"|get_blocking|set_blocking|get_inheritable|set_inheritable|set_inheritable_async_safe|IsValidFD"
-     r"|FdIsInteractive|UniversalNewlineFgetsWithSize|SourceAsString|FreeCharPArray|GetBuiltWithAssert|strerror)", SHARED,
+     r"|FdIsInteractive|UniversalNewlineFgetsWithSize|SourceAsString|FreeCharPArray|GetBuiltWithAssert|strerror|get_osfhandle"
+     r"|open_osfhandle|get_osfhandle_noraise|open_osfhandle_noraise)", SHARED,
      "the interpreter and process"),
     # --- objects -------------------------------------------------------------------------
     (r"PyState_(AddModule|FindModule|RemoveModule)|_PyState_AddModule", ISOLATED,

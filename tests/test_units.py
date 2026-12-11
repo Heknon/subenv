@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import write_dist_info, write_tree
+from helpers import can_compile_extensions, compile_extension, write_dist_info, write_tree
 from subenv.errors import SubenvError
 from subenv.lockfile import Lock, LockedPackage
 from subenv.names import import_prefixes, minimal_prefixes, normalize, overlaps, requirement_name, scan_site
@@ -138,7 +138,7 @@ def test_shared_library_clash(tmp_path):
     from types import SimpleNamespace
 
     from subenv.checks.native import SharedLibraryCheck
-    from subenv.elf import read_elf
+    from subenv.binary import read
 
     def lib(site: Path, rel: str, soname: str, body: str, needed: str | None = None) -> None:
         out = site / rel
@@ -159,8 +159,8 @@ def test_shared_library_clash(tmp_path):
     lib(realm, "gpu_libs/libcore.so.1", "libcore.so.1", "int core(void){return 1;}")
     lib(realm, "pkg/_ext.so", "_ext.so", "int core(void); int ext(void){return core();}", needed="libcore.so.1")
     lib(main, "gpu_libs/libcore.so.1", "libcore.so.1", "int core(void){return 2;} int more(void){return 3;}")
-    assert read_elf(realm / "pkg/_ext.so").needed[0] == "libcore.so.1"
-    assert read_elf(realm / "gpu_libs/libcore.so.1").soname == "libcore.so.1"
+    assert read(realm / "pkg/_ext.so").needed[0] == "libcore.so.1"
+    assert read(realm / "gpu_libs/libcore.so.1").name == "libcore.so.1"
 
     staged = {"pkg": dist(realm, "pkg", ["pkg/_ext.so"]), "gpu-libs": dist(realm, "gpu-libs", ["gpu_libs/libcore.so.1"])}
     plan = SimpleNamespace(private=["gpu-libs", "pkg"], staged=staged)
@@ -189,3 +189,36 @@ def test_rtld_global_and_singletons(tmp_path):
     messages = [f.message for f in SingletonCheck().run(ctx)]
     assert any("gevent: it patches the standard library" in m for m in messages)
     assert any("torchish is listed in [tool.subenv] singletons" in m for m in messages)
+
+
+@pytest.mark.skipif(not can_compile_extensions(), reason="needs a C compiler (cc, or MSVC on Windows)")
+def test_binary_reads_this_platforms_extensions(tmp_path):
+    from subenv import binary
+
+    src = """
+    #include <Python.h>
+    #include <stdlib.h>
+    static struct PyModuleDef def = {PyModuleDef_HEAD_INIT, "_probe", NULL, -1, NULL};
+    PyMODINIT_FUNC PyInit__probe(void) { srand(3); return PyModule_Create(&def); }
+    """
+    ext = compile_extension(src, "_probe", tmp_path)
+    b = binary.read(ext)
+    assert b is not None and b.format == binary.platform_format()
+    assert binary.is_library_name(ext.name)
+    assert "PyInit__probe" in b.exported
+    assert "srand" in b.imported
+    assert any(s.startswith("PyModule_Create") for s in b.imported)
+    if b.format == "pe":  # imports are grouped by the DLL that provides them
+        python_dll = next(d for d in b.imported_from if d.startswith("python3"))
+        assert any(s.startswith("PyModule_Create") for s in b.imported_from[python_dll])
+    assert binary.read(tmp_path / "_probe.c") is None
+
+
+@pytest.mark.parametrize(("filename", "native"), [
+    ("x.so", True), ("libz.so.1", True), ("x.dylib", True), ("X.DLL", True), ("x.cp313-win_amd64.pyd", True),
+    ("x.py", False), ("so.txt", False),
+])
+def test_library_names(filename, native):
+    from subenv import binary
+
+    assert binary.is_library_name(filename) is native

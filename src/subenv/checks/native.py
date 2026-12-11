@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import sys
 from pathlib import Path
 
 from . import Finding, register_check
 from .. import capi
-from ..elf import imported_symbols, read_elf
+from .. import binary
 
 IN_PROCESS = ("in-process",)
 
@@ -17,7 +16,7 @@ def _libraries(dist):
     site = dist.dist_info.parent
     for rel in dist.files:
         name = rel.rsplit("/", 1)[-1]
-        if rel.startswith("..") or not (name.endswith(".so") or ".so." in name):
+        if rel.startswith("..") or not binary.is_library_name(name):
             continue
         yield site / rel
 
@@ -28,13 +27,23 @@ def _fingerprint(path: Path) -> tuple[int, str]:
     return path.stat().st_size, hashlib.sha256(head).hexdigest()
 
 
+def _key(b: binary.Binary, name: str) -> str:
+    """How the loader recognizes a library it has already loaded under ``name``.
+
+    ELF by soname, Mach-O by the last part of the install name, Windows by the file name
+    with case ignored.
+    """
+    name = name.rsplit("/", 1)[-1]
+    return name.lower() if b.format == "pe" else name
+
+
 def _provided(dists) -> dict[str, tuple[str, Path]]:
     out = {}
     for dist in dists:
         for lib in _libraries(dist):
-            info = read_elf(lib)
-            if info is not None:
-                out.setdefault(info.soname or lib.name, (dist.name, lib))
+            b = binary.read(lib)
+            if b is not None:
+                out.setdefault(_key(b, b.name or lib.name), (dist.name, lib))
     return out
 
 
@@ -42,26 +51,26 @@ def _needed(dists) -> set[str]:
     out: set[str] = set()
     for dist in dists:
         for lib in _libraries(dist):
-            info = read_elf(lib)
-            if info is not None:
-                out.update(info.needed)
+            b = binary.read(lib)
+            if b is not None:
+                out.update(_key(b, n) for n in b.needed)
     return out
 
 
 class SharedLibraryCheck:
     """Main and the realm ship different files under one shared-library name.
 
-    The dynamic linker keeps one library per name in a process, so whichever copy loads
-    second gets the first one's library: e.g. two torch versions with CUDA libraries from
-    different nvidia-* wheels. Libraries that wheel repair renamed with a hash never clash.
+    The loader keeps one library per name in a process (Linux by soname, Windows by DLL file
+    name, macOS by install name), so whichever copy loads second gets the first one's
+    library: e.g. two torch versions with CUDA libraries from different nvidia-* wheels.
+    Libraries that wheel repair (auditwheel, delocate, delvewheel) renamed with a hash
+    never clash.
     """
 
     name = "shared-library"
     stage = "installed"
 
     def run(self, ctx) -> list[Finding]:
-        if not sys.platform.startswith("linux"):
-            return []
         realm = [ctx.plan.staged[n] for n in ctx.plan.private]
         needed = _needed(realm)
         if not needed:
@@ -74,7 +83,7 @@ class SharedLibraryCheck:
             if _fingerprint(rpath) != _fingerprint(mpath):
                 out.append(Finding(
                     self.name, "blocker",
-                    f"the realm's {rdist} and main's {mdist} ship different {soname}; the dynamic linker "
+                    f"the realm's {rdist} and main's {mdist} ship different {soname}; the loader "
                     "loads one per process, so one side would run against the other's library",
                     IN_PROCESS,
                 ))
@@ -122,8 +131,6 @@ class CApiCheck:
     stage = "installed"
 
     def run(self, ctx) -> list[Finding]:
-        if not sys.platform.startswith("linux"):
-            return []
         from subenv_runtime import _native
 
         hooks_off = _native.unavailable_reason()
@@ -133,7 +140,7 @@ class CApiCheck:
             dist = ctx.plan.staged[name]
             site = dist.dist_info.parent
             for rel in dist.extensions:
-                symbols = imported_symbols(site / rel)
+                symbols = binary.imported_symbols(site / rel)
                 if symbols is None:
                     continue
                 files += 1

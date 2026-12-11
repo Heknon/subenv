@@ -43,11 +43,26 @@ def test_guard_tables_follow_the_static_table():
     # Every Python call the scanner looks for is guarded, under the same category.
     assert {k: v for k, v in guarded.items() if k in calls} == calls
     assert set(calls) <= set(guarded)
-    if sys.platform.startswith("linux"):
-        chook = pytest.importorskip("subenv_runtime._chook")
-        c_guarded = set(chook.guard_wrappers()) - {"__sysv_signal"}
-        unguarded = {"sigvec", "prctl"}  # obsolete; variadic
-        assert c_guarded == set(process_state.C_FUNCTION_CATEGORY) - unguarded
+    chook = pytest.importorskip("subenv_runtime._chook")
+    c_guarded = set(chook.guard_wrappers()) - {"__sysv_signal"}
+    assert c_guarded == set(process_state.C_FUNCTION_CATEGORY) & PLATFORM_C_FUNCTIONS[sys.platform]
+
+
+WINDOWS_C = {"SetConsoleCtrlHandler", "_putenv", "_wputenv", "_putenv_s", "_wputenv_s", "SetEnvironmentVariableA",
+             "SetEnvironmentVariableW", "_chdir", "_wchdir", "SetCurrentDirectoryA", "SetCurrentDirectoryW", "_umask",
+             "_wsetlocale", "SetPriorityClass", "signal", "setlocale", "srand"}
+_POSIX_C = set(process_state.C_FUNCTION_CATEGORY) - WINDOWS_C | {"signal", "setlocale", "srand"}
+PLATFORM_C_FUNCTIONS = {
+    # sigvec is obsolete and prctl variadic; the rest each platform's C library lacks
+    "linux": _POSIX_C - {"sigvec", "prctl", "srandomdev", "sranddev"},
+    "darwin": _POSIX_C - {"sigvec", "prctl", "sigset", "bsd_signal", "sysv_signal", "clearenv", "on_exit", "setresuid",
+                          "setresgid", "setrlimit64", "prlimit", "prlimit64", "mallopt"},
+    "win32": WINDOWS_C,
+}
+
+
+def test_every_c_function_has_a_category():
+    assert set().union(*PLATFORM_C_FUNCTIONS.values()) <= set(process_state.C_FUNCTION_CATEGORY)
 
 
 def test_snapshot_diff_names_each_change(tmp_path):

@@ -28,7 +28,6 @@ def test_every_exported_symbol_is_classified(path):
     assert unknown == []
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads ELF exports")
 @pytest.mark.parametrize("python", available_pythons())
 def test_local_interpreters_are_classified(python):
     """Distributions build CPython differently; whatever is installed here must be covered too."""
@@ -37,15 +36,27 @@ def test_local_interpreters_are_classified(python):
     assert unknown == [], f"CPython {version} at {python}"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="C import hooks are Linux-only")
 def test_hooks_and_table_agree():
     """A symbol is 'hooked' exactly when the helper has a wrapper for it on this interpreter."""
-    from subenv_runtime import _chook
-
-    version = "%d.%d" % sys.version_info[:2]
-    exported = set((DATA / f"cpython-exports-{version}.txt").read_text().split())
+    _chook = pytest.importorskip("subenv_runtime._chook")
+    _version, exported = interpreter_exports(sys.executable)
+    assert exported, "found no exports for this interpreter"
     hooked = {s for s in exported if capi.classify(s).kind == capi.HOOKED}
     assert set(_chook.wrappers()) & exported == hooked
+
+
+@pytest.mark.parametrize("symbol", [
+    # exported only by Windows builds (python3X.dll), so not in the lists above
+    "PyErr_SetExcFromWindowsErr", "PyErr_SetExcFromWindowsErrWithFilename",
+    "PyErr_SetExcFromWindowsErrWithFilenameObject", "PyErr_SetExcFromWindowsErrWithFilenameObjects",
+    "PyErr_SetFromWindowsErr", "PyErr_SetFromWindowsErrWithFilename", "PyExc_WindowsError",
+    "PyUnicode_AsMBCSString", "PyUnicode_DecodeCodePageStateful", "PyUnicode_DecodeMBCS",
+    "PyUnicode_DecodeMBCSStateful", "PyUnicode_EncodeCodePage", "Py_LegacyWindowsFSEncodingFlag",
+    "Py_LegacyWindowsStdioFlag", "_PyOS_SigintEvent", "_Py_get_osfhandle", "_Py_open_osfhandle",
+    "_PyWindowsConsoleIO_Type", "_Py_NegativeRefcount", "_Py_RefTotal",
+])
+def test_windows_exports_are_classified(symbol):
+    assert capi.classify(symbol).kind != capi.UNKNOWN
 
 
 @pytest.mark.parametrize(("symbol", "kind"), [

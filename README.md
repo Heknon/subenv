@@ -20,8 +20,9 @@ After that, one interpreter runs requests 2.28 on urllib3 1.26 while the project
 uses urllib3 2.x.
 
 Status: alpha. Only the in-process tier exists; see [What runs in-process](#what-runs-in-process).
-Linux wheels include the C helper for compiled realms; on macOS and Windows subenv installs as
-pure Python and realms with compiled code that imports from C are blocked at sync.
+Wheels for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows (x64, ARM64)
+include the C helper for compiled realms. Elsewhere subenv installs as pure Python, and realms
+whose compiled code imports from C are blocked at sync.
 
 ## Install and use
 
@@ -77,10 +78,11 @@ Code in the main environment never goes through it. `importlib.import_module`,
 `logging.getLogger` are made realm-aware the first time a realm module runs.
 
 Compiled code imports through CPython's C API (`PyImport_ImportModule("numpy.core")`), which
-never sees `__import__`. On Linux (x86_64, aarch64), before a realm extension initializes,
-subenv loads it without running its init and points the slots its import table uses for the
+never sees `__import__`. Before a realm extension initializes, subenv loads it without
+running its init and points the slots its import table uses for the
 `PyImport_*` functions, `PyCapsule_Import` (how numpy's and pandas' C APIs are fetched) and
-`PyThreadState_GetDict` at wrappers in a small C helper. A wrapper looks up which file called
+`PyThreadState_GetDict` at wrappers in a small C helper: GOT slots on Linux, the symbol
+pointers dyld binds on macOS, the import address table on Windows. A wrapper looks up which file called
 it and resolves the name through that file's realm, the way Node resolves `require` relative
 to the requesting file. Each realm also gets its own per-thread dict, nested in the real one,
 because extensions cache objects there under fixed keys (lxml's parser context). Only realm
@@ -101,15 +103,15 @@ never gets the realm's module.
 
 Renaming isolates everything Python knows by name: `sys.modules`, classes, module state.
 Two builds of one C extension loaded from different files keep separate C globals, and
-libraries that wheel repair bundled with a hashed name don't collide. On Linux the C import
-hooks above route imports made from C too. What renaming cannot reach is state below
+libraries that wheel repair bundled with a hashed name don't collide. The C import hooks
+above route imports made from C too. What renaming cannot reach is state below
 Python. subenv detects these at sync time:
 
 | Works in-process | Detected and blocked |
 | --- | --- |
-| Pure-Python packages, renamed or not | Main and the realm shipping different files under one shared-library name (CUDA from `nvidia-*` wheels): the linker loads one per process |
+| Pure-Python packages, renamed or not | Main and the realm shipping different files under one shared-library name (CUDA from `nvidia-*` wheels): the loader keeps one per name (soname on Linux, install name on macOS, DLL name on Windows) |
 | Compiled packages main does not have (they keep their names) | Renamed packages that load native code with `RTLD_GLOBAL` |
-| Renamed compiled packages, including ones that import themselves by name from C (Cython, pybind11, numpy, mypyc), on Linux | The same C-level imports on macOS and Windows, or with the hooks off: they reach main's copy |
+| Renamed compiled packages, including ones that import themselves by name from C (Cython, pybind11, numpy, mypyc) | The same C-level imports with the hooks off or the helper unbuilt: they reach main's copy |
 | Namespace packages split between main and a realm | Packages that patch the standard library both copies share (gevent, eventlet), and anything listed in `singletons` |
 
 ### The boundary, and why it fails closed
@@ -176,7 +178,9 @@ if main installed it, so this is reported rather than refused. subenv finds it t
    | `deny` | refuses them: C functions fail with `EPERM` as they would on error, Python calls raise `PermissionError` |
 
    C library calls are caught in realm shared objects' import tables, next to the C import
-   hooks (Linux). Python calls are caught by wrapping the standard library functions that
+   hooks: glibc's on Linux, libSystem's on macOS, and on Windows the C runtime's and the
+   Win32 calls that do the same (`SetEnvironmentVariable`, `SetCurrentDirectory`,
+   `SetConsoleCtrlHandler`). Python calls are caught by wrapping the standard library functions that
    change this state, and by an audit hook for `os.chdir`, `os.putenv` and `os.unsetenv`
    (which `os.environ` uses). Each call is attributed to the calling code's realm; main's
    own calls pass straight through. Assignments (`sys.excepthook = ...`) can't be
@@ -185,7 +189,8 @@ if main installed it, so this is reported rather than refused. subenv finds it t
 
 Tried on Linux, CPython 3.12, old version in a realm next to the new one in main: each syncs
 in-process with no leaks, and both versions run (compute, raise and catch their own errors,
-pickle) in one interpreter.
+pickle) in one interpreter. CI runs the numpy and requests pairs on Linux, macOS and Windows
+(`tests/test_network.py`).
 
 | Realm | Main | Realm modules imported by the smoke test |
 | --- | --- | --- |
@@ -235,8 +240,10 @@ Other limits:
   keep the name they were given, so they don't pickle by reference.
 - `python -S` skips `.pth` files, so realms are unavailable; `SUBENV_DISABLE=1` turns the
   hook off.
-- The shared-library check and the C import hooks read ELF files, so they run on Linux only.
-  The hooks need a 64-bit little-endian CPython on x86_64 or aarch64.
+- The C import hooks need CPython: on Linux a 64-bit build on x86_64 or aarch64; on macOS
+  and Windows any 64-bit build. A C library a realm extension links statically (a Windows
+  extension built with `/MT`) has its own copy of the guarded functions, out of the guard's
+  reach.
 
 ## Extending
 

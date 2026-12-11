@@ -14,15 +14,29 @@
 #endif
 #include <Python.h>
 #include <stdint.h>
+#include <string.h>
 #include "_guard.h"
 
 #ifdef _WIN32
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2  /* EnumProcessModules from kernel32 */
+#endif
 #include <windows.h>
+#include <psapi.h>
+#else
+#include <dlfcn.h>
+#endif
+#ifdef _MSC_VER
 #include <intrin.h>
 #define RETURN_ADDRESS() _ReturnAddress()
 #else
-#include <dlfcn.h>
 #define RETURN_ADDRESS() __builtin_return_address(0)
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
+#include <mach/mach.h>
 #endif
 
 /* resolve_level(name, globals, locals, fromlist, level, caller) -> module
@@ -214,7 +228,12 @@ static PyObject *realm_key(void *address) {  /* borrowed; Py_None for main; NULL
  * this interpreter cannot import a symbol it does not export. */
 static void *real(const char *name) {
 #ifdef _WIN32
-    return NULL;
+    /* The DLL that holds CPython's functions (python3X.dll): python3.dll only forwards. */
+    static HMODULE python = NULL;
+    if (!python && !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCWSTR)(void *)&PyUnicode_FromString, &python))
+        return NULL;
+    return (void *)GetProcAddress(python, name);
 #else
     return dlsym(RTLD_DEFAULT, name);
 #endif
@@ -400,6 +419,265 @@ static PyObject *w_private_get_module_attr_string(const char *modname, const cha
     return res;
 }
 
+/* --- Import tables on macOS and Windows -----------------------------------------------
+ * On Linux, _native.py reads GOT slots from the file (_elf.py). Here the loader's own
+ * mapping is read instead: Mach-O symbol pointer sections through the indirect symbol
+ * table, and a PE's import address tables. images() lists what is loaded; patch() points
+ * the slots bound to the given symbols at their wrappers and returns [(slot, symbol)]. */
+#if defined(__APPLE__) || defined(_WIN32)
+
+static PyObject *patched_slot(PyObject *out, void **slot, const char *name) {
+    PyObject *item = Py_BuildValue("(Ks)", (unsigned long long)(uintptr_t)slot, name);
+    if (!item || PyList_Append(out, item) < 0) {
+        Py_XDECREF(item);
+        return NULL;
+    }
+    Py_DECREF(item);
+    return out;
+}
+
+static int slot_target(PyObject *targets, const char *name, void **value) {  /* 1 found, 0 not, -1 error */
+    PyObject *address = PyDict_GetItemString(targets, name);  /* borrowed */
+    if (!address) return 0;
+    *value = PyLong_AsVoidPtr(address);
+    return PyErr_Occurred() ? -1 : 1;
+}
+
+static PyObject *write_failed(const char *name) {
+    PyErr_Format(PyExc_ImportError,
+                 "subenv could not make the import slot for %s writable; set SUBENV_NO_C_HOOKS=1 to load realms "
+                 "without C import hooks", name);
+    return NULL;
+}
+#endif
+
+#ifdef __APPLE__
+static int write_slot(void **slot, void *value) {
+    mach_port_t task = mach_task_self();
+    vm_address_t region = (vm_address_t)slot;
+    vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    vm_prot_t prot = VM_PROT_READ;
+    if (vm_region_64(task, &region, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object) == KERN_SUCCESS
+        && region <= (vm_address_t)slot)
+        prot = info.protection;
+    if (object != MACH_PORT_NULL) mach_port_deallocate(task, object);
+    if (prot & VM_PROT_WRITE) {
+        *slot = value;
+        return 0;
+    }
+    /* __DATA_CONST is read-only once dyld has bound it; COPY gives this process its own page. */
+    if (vm_protect(task, (vm_address_t)slot, sizeof(void *), 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS)
+        return -1;
+    *slot = value;
+    vm_protect(task, (vm_address_t)slot, sizeof(void *), 0, prot);
+    return 0;
+}
+
+static PyObject *images(PyObject *self, PyObject *noargs) {
+    PyObject *out = PyList_New(0);
+    if (!out) return NULL;
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const struct mach_header *header = _dyld_get_image_header(i);
+        const char *name = _dyld_get_image_name(i);
+        if (!header || !name) continue;
+        PyObject *item = Py_BuildValue("(KN)", (unsigned long long)(uintptr_t)header, PyUnicode_DecodeFSDefault(name));
+        if (!item || PyList_Append(out, item) < 0) {
+            Py_XDECREF(item);
+            Py_DECREF(out);
+            return NULL;
+        }
+        Py_DECREF(item);
+    }
+    return out;
+}
+
+static PyObject *patch(PyObject *self, PyObject *args) {
+    unsigned long long base;
+    PyObject *targets;
+    if (!PyArg_ParseTuple(args, "KO!", &base, &PyDict_Type, &targets)) return NULL;
+    PyObject *out = PyList_New(0);
+    if (!out) return NULL;
+    const struct mach_header_64 *header = (const struct mach_header_64 *)(uintptr_t)base;
+    if (header->magic != MH_MAGIC_64) return out;
+    const struct segment_command_64 *text = NULL, *linkedit = NULL;
+    const struct symtab_command *symtab = NULL;
+    const struct dysymtab_command *dysymtab = NULL;
+    const struct load_command *cmd = (const struct load_command *)(header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++, cmd = (const struct load_command *)((const char *)cmd + cmd->cmdsize)) {
+        if (cmd->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
+            if (strcmp(seg->segname, SEG_TEXT) == 0) text = seg;
+            else if (strcmp(seg->segname, SEG_LINKEDIT) == 0) linkedit = seg;
+        } else if (cmd->cmd == LC_SYMTAB) {
+            symtab = (const struct symtab_command *)cmd;
+        } else if (cmd->cmd == LC_DYSYMTAB) {
+            dysymtab = (const struct dysymtab_command *)cmd;
+        }
+    }
+    if (!text || !linkedit || !symtab || !dysymtab || !dysymtab->nindirectsyms) return out;
+    intptr_t slide = (intptr_t)base - (intptr_t)text->vmaddr;
+    uintptr_t linkedit_base = (uintptr_t)(slide + (intptr_t)linkedit->vmaddr - (intptr_t)linkedit->fileoff);
+    const struct nlist_64 *symbols = (const struct nlist_64 *)(linkedit_base + symtab->symoff);
+    const char *strings = (const char *)(linkedit_base + symtab->stroff);
+    const uint32_t *indirect = (const uint32_t *)(linkedit_base + dysymtab->indirectsymoff);
+    cmd = (const struct load_command *)(header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++, cmd = (const struct load_command *)((const char *)cmd + cmd->cmdsize)) {
+        if (cmd->cmd != LC_SEGMENT_64) continue;
+        const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
+        const struct section_64 *sect = (const struct section_64 *)(seg + 1);
+        for (uint32_t j = 0; j < seg->nsects; j++, sect++) {
+            uint32_t type = sect->flags & SECTION_TYPE;
+            if (type != S_LAZY_SYMBOL_POINTERS && type != S_NON_LAZY_SYMBOL_POINTERS) continue;
+            void **slots = (void **)(uintptr_t)(slide + (intptr_t)sect->addr);
+            for (uint64_t k = 0; k < sect->size / sizeof(void *); k++) {
+                if (sect->reserved1 + k >= dysymtab->nindirectsyms) break;
+                uint32_t index = indirect[sect->reserved1 + k];
+                if (index & (INDIRECT_SYMBOL_ABS | INDIRECT_SYMBOL_LOCAL) || index >= symtab->nsyms) continue;
+                uint32_t strx = symbols[index].n_un.n_strx;
+                if (!strx || strx >= symtab->strsize) continue;
+                const char *name = strings + strx;
+                if (name[0] == '_') name++;  /* C names carry a leading underscore in Mach-O */
+                void *value;
+                int found = slot_target(targets, name, &value);
+                const char *variant = strchr(name, '$');  /* putenv$UNIX2003 is putenv */
+                if (!found && variant && variant - name < 128) {
+                    char plain[128];
+                    memcpy(plain, name, (size_t)(variant - name));
+                    plain[variant - name] = '\0';
+                    found = slot_target(targets, plain, &value);
+                }
+                if (found < 0) goto fail;
+                if (!found || slots[k] == value) continue;
+                if (write_slot(&slots[k], value) < 0) {
+                    write_failed(name);
+                    goto fail;
+                }
+                if (!patched_slot(out, &slots[k], name)) goto fail;
+            }
+        }
+    }
+    return out;
+fail:
+    Py_DECREF(out);
+    return NULL;
+}
+#endif /* __APPLE__ */
+
+#ifdef _WIN32
+static int write_slot(void **slot, void *value) {
+    MEMORY_BASIC_INFORMATION info;
+    DWORD want = PAGE_READWRITE, old;
+    if (VirtualQuery(slot, &info, sizeof info) && (info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE
+                                                                   | PAGE_EXECUTE_WRITECOPY)))
+        want = PAGE_EXECUTE_READWRITE;  /* an import table that shares a page with code */
+    if (!VirtualProtect(slot, sizeof(void *), want, &old)) return -1;
+    *slot = value;
+    VirtualProtect(slot, sizeof(void *), old, &old);
+    return 0;
+}
+
+static PyObject *images(PyObject *self, PyObject *noargs) {
+    HANDLE process = GetCurrentProcess();
+    DWORD bytes = 0, capacity = 1024 * sizeof(HMODULE);
+    HMODULE *modules = NULL;
+    for (;;) {
+        HMODULE *grown = (HMODULE *)PyMem_Realloc(modules, capacity);
+        if (!grown) {
+            PyMem_Free(modules);
+            return PyErr_NoMemory();
+        }
+        modules = grown;
+        if (!EnumProcessModules(process, modules, capacity, &bytes)) {
+            PyMem_Free(modules);
+            return PyErr_SetFromWindowsErr(0);
+        }
+        if (bytes <= capacity) break;
+        capacity = bytes;
+    }
+    PyObject *out = PyList_New(0);
+    wchar_t *path = (wchar_t *)PyMem_Malloc(32768 * sizeof(wchar_t));
+    if (!out || !path) {
+        Py_XDECREF(out);
+        PyMem_Free(path);
+        PyMem_Free(modules);
+        return PyErr_NoMemory();
+    }
+    for (DWORD i = 0; i < bytes / sizeof(HMODULE); i++) {
+        DWORD n = GetModuleFileNameW(modules[i], path, 32768);
+        if (!n) continue;
+        PyObject *item = Py_BuildValue("(KN)", (unsigned long long)(uintptr_t)modules[i], PyUnicode_FromWideChar(path, n));
+        if (!item || PyList_Append(out, item) < 0) {
+            Py_XDECREF(item);
+            Py_CLEAR(out);
+            break;
+        }
+        Py_DECREF(item);
+    }
+    PyMem_Free(path);
+    PyMem_Free(modules);
+    return out;
+}
+
+/* One import name table and the address table it fills; 0 on success, -1 with an exception. */
+static int patch_thunks(BYTE *base, IMAGE_THUNK_DATA *names, IMAGE_THUNK_DATA *slots, PyObject *targets, PyObject *out) {
+    for (; names->u1.AddressOfData; names++, slots++) {
+        if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+        const char *name = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData))->Name;
+        void *value;
+        int found = slot_target(targets, name, &value);
+        if (found < 0) return -1;
+        void **slot = (void **)&slots->u1.Function;
+        if (!found || *slot == value) continue;
+        if (write_slot(slot, value) < 0) {
+            write_failed(name);
+            return -1;
+        }
+        if (!patched_slot(out, slot, name)) return -1;
+    }
+    return 0;
+}
+
+static PyObject *patch(PyObject *self, PyObject *args) {
+    unsigned long long address;
+    PyObject *targets;
+    if (!PyArg_ParseTuple(args, "KO!", &address, &PyDict_Type, &targets)) return NULL;
+    PyObject *out = PyList_New(0);
+    if (!out) return NULL;
+    BYTE *base = (BYTE *)(uintptr_t)address;
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return out;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC) return out;
+    IMAGE_DATA_DIRECTORY *dirs = nt->OptionalHeader.DataDirectory;
+    DWORD ndirs = nt->OptionalHeader.NumberOfRvaAndSizes;
+    if (ndirs > IMAGE_DIRECTORY_ENTRY_IMPORT && dirs[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress) {
+        IMAGE_IMPORT_DESCRIPTOR *d = (IMAGE_IMPORT_DESCRIPTOR *)(base + dirs[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+        for (; d->Name; d++) {
+            if (!d->OriginalFirstThunk) continue;  /* names already overwritten by addresses: nothing to match */
+            if (patch_thunks(base, (IMAGE_THUNK_DATA *)(base + d->OriginalFirstThunk),
+                             (IMAGE_THUNK_DATA *)(base + d->FirstThunk), targets, out) < 0) goto fail;
+        }
+    }
+    if (ndirs > IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT && dirs[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress) {
+        IMAGE_DELAYLOAD_DESCRIPTOR *d =
+            (IMAGE_DELAYLOAD_DESCRIPTOR *)(base + dirs[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress);
+        for (; d->DllNameRVA; d++) {
+            if (!(d->Attributes.AllAttributes & 1) || !d->ImportNameTableRVA) continue;  /* RVA-based only */
+            if (patch_thunks(base, (IMAGE_THUNK_DATA *)(base + d->ImportNameTableRVA),
+                             (IMAGE_THUNK_DATA *)(base + d->ImportAddressTableRVA), targets, out) < 0) goto fail;
+        }
+    }
+    return out;
+fail:
+    Py_DECREF(out);
+    return NULL;
+}
+#endif /* _WIN32 */
+
 static PyObject *configure(PyObject *self, PyObject *args) {
     PyObject *fns[6];
     if (!PyArg_ParseTuple(args, "OOOOOO", &fns[0], &fns[1], &fns[2], &fns[3], &fns[4], &fns[5])) return NULL;
@@ -457,7 +735,11 @@ static PyObject *wrappers(PyObject *self, PyObject *noargs) {
 static PyMethodDef methods[] = {
     {"configure", configure, METH_VARARGS, "configure(level, leaf, get, attr, realm, name): set the Python resolvers"},
     {"wrappers", wrappers, METH_NOARGS, "{symbol: address of its wrapper} for the symbols this interpreter has"},
-#ifdef __linux__
+#if defined(__APPLE__) || defined(_WIN32)
+    {"images", images, METH_NOARGS, "[(load address, path)] of the loaded images"},
+    {"patch", patch, METH_VARARGS, "patch(load address, {symbol: address}) -> [(slot, symbol)] rewritten"},
+#endif
+#ifdef SUBENV_GUARD_AVAILABLE
     {"guard_wrappers", guard_wrappers, METH_NOARGS, "{C library symbol: address of its guard wrapper}"},
     {"guard_configure", guard_configure, METH_VARARGS, "guard_configure(mode, realm names): 0 off, 1 log, 2 warn, 3 deny"},
     {"guard_register", guard_register, METH_VARARGS, "guard_register(address in object, realm index)"},

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 import textwrap
 from pathlib import Path
 
 import pytest
 
-from helpers import build_wheel, compile_extension
+from helpers import build_wheel, can_compile_extensions, compile_extension
 
 pytestmark = pytest.mark.skipif(not shutil.which("uv"), reason="needs uv")
 
@@ -188,16 +188,16 @@ def native_project(tmp_path, source=LEAKY):
     tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
     for version in ("1.0", "2.0"):
         build_wheel(wheels, "fastdep", version, {"fastdep/__init__.py": f"VERSION = {version!r}\nfrom . import _core\n"},
-                    tag=f"{tag}-{tag}-linux_{platform.machine()}", binary_files={f"fastdep/{so.name}": so.read_bytes()})
+                    tag=f"{tag}-{tag}-{sysconfig.get_platform().replace('-', '_').replace('.', '_')}", binary_files={f"fastdep/{so.name}": so.read_bytes()})
     build_wheel(wheels, "old-native", "1.0", {"old_native/__init__.py": "import fastdep\nVERSION = fastdep.VERSION\n"},
                 requires=["fastdep<2"])
     return project
 
 
-linux_cc = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cc"), reason="builds a Linux extension")
+native_cc = pytest.mark.skipif(not can_compile_extensions(), reason="needs a C compiler (cc, or MSVC on Windows)")
 
 
-@linux_cc
+@native_cc
 def test_c_level_import_resolves_through_realm(tmp_path):
     project = native_project(tmp_path)
     proc = subenv(project, "sync")
@@ -211,10 +211,12 @@ def test_c_level_import_resolves_through_realm(tmp_path):
     assert out == "2.0 1.0 True True"
 
 
-@linux_cc
+@native_cc
 def test_unsupported_c_api_blocks_in_process(tmp_path):
     # Holds the address of a function that edits the process-wide built-in module table.
-    source = LEAKY.replace("PyMODINIT_FUNC", "void *subenv_test_keep = (void *)PyImport_AppendInittab;\nPyMODINIT_FUNC", 1)
+    # Used, so no linker drops it (MSVC removes unreferenced data).
+    source = LEAKY.replace('PyModule_AddObject(m, "package", pkg);', 'PyModule_AddObject(m, "package", pkg);\n'
+                           '    PyModule_AddObject(m, "keep", PyLong_FromVoidPtr((void *)PyImport_AppendInittab));', 1)
     project = native_project(tmp_path, source)
     proc = subenv(project, "sync", check=False)
     assert proc.returncode == 1, proc.stdout
@@ -222,7 +224,7 @@ def test_unsupported_c_api_blocks_in_process(tmp_path):
     assert "uses PyImport_AppendInittab: the built-in module table is process-wide" in proc.stdout
 
 
-@linux_cc
+@native_cc
 def test_c_level_import_blocks_without_hooks(tmp_path):
     project = native_project(tmp_path)
     off = {"SUBENV_NO_C_HOOKS": "1"}
@@ -247,7 +249,7 @@ def test_declared_singleton_blocks(tmp_path):
     assert "dep is listed in [tool.subenv] singletons" in proc.stdout
 
 
-@linux_cc
+@native_cc
 def test_process_wide_changes_reported_and_blockable(tmp_path):
     # The realm's extension reseeds the C library's generator when it loads: main shares that.
     source = LEAKY.replace("#include <Python.h>", "#include <Python.h>\n#include <stdlib.h>", 1)

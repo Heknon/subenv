@@ -1,8 +1,9 @@
 """Snapshots of process-wide state, to see what importing a realm changed.
 
 Reads state at the C level where Python keeps its own copy: signal handlers through
-``sigaction`` (``signal.getsignal`` only knows handlers set from Python) and the environment
-through C's ``environ`` (``os.environ`` is a copy taken at startup).
+``sigaction`` (``signal.getsignal`` only knows handlers set from Python; Windows has no way
+to read C handlers) and the environment through C's ``environ``, or the Win32 environment
+block on Windows (``os.environ`` is a copy taken at startup).
 """
 
 from __future__ import annotations
@@ -20,31 +21,59 @@ def _libc():
 
 
 def _c_signal_handlers():
-    if not sys.platform.startswith("linux"):
-        import signal
-
-        return {int(s): repr(signal.getsignal(s)) for s in signal.valid_signals()}
-    ctypes, libc = _libc()
     import signal
 
+    if os.name != "posix":  # the C runtime's signal() has no way to read a handler
+        return {int(s): repr(signal.getsignal(s)) for s in signal.valid_signals()}
+    ctypes, libc = _libc()
     out = {}
     buf = ctypes.create_string_buffer(256)  # larger than any struct sigaction
     for s in signal.valid_signals():
-        if libc.sigaction(int(s), None, buf) == 0:
+        if libc.sigaction(int(s), None, buf) == 0:  # the handler is the first field on Linux and macOS
             out[int(s)] = ctypes.c_void_p.from_buffer(buf).value or 0
     return out
 
 
 def _c_environ():
-    if os.name != "posix":
-        return dict(os.environ)
+    if sys.platform == "win32":
+        return _win32_environ()
     ctypes, libc = _libc()
-    env = ctypes.POINTER(ctypes.c_char_p).in_dll(libc, "environ")
+    if sys.platform == "darwin":  # a library cannot reach environ directly on macOS
+        libc._NSGetEnviron.restype = ctypes.POINTER(ctypes.POINTER(ctypes.c_char_p))
+        env = libc._NSGetEnviron().contents
+    else:
+        env = ctypes.POINTER(ctypes.c_char_p).in_dll(libc, "environ")
     out, i = {}, 0
     while env[i]:
         k, _, v = env[i].partition(b"=")
         out[k.decode(errors="replace")] = v.decode(errors="replace")
         i += 1
+    return out
+
+
+def _win32_environ():
+    """The process environment as Win32 holds it: what _putenv and SetEnvironmentVariable change."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetEnvironmentStringsW.restype = ctypes.c_void_p
+    kernel32.FreeEnvironmentStringsW.argtypes = [ctypes.c_void_p]
+    block = kernel32.GetEnvironmentStringsW()
+    if not block:
+        return dict(os.environ)
+    out, at = {}, block
+    try:
+        while True:
+            entry = ctypes.wstring_at(at)
+            if not entry:
+                break
+            at += (len(entry) + 1) * ctypes.sizeof(ctypes.c_wchar)
+            if entry.startswith("="):  # "=C:=C:\\dir": each drive's working directory, not a variable
+                continue
+            k, _, v = entry.partition("=")
+            out[k] = v
+    finally:
+        kernel32.FreeEnvironmentStringsW(block)
     return out
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import textwrap
 
 import pytest
@@ -50,8 +49,6 @@ def test_numpy_1_next_to_numpy_2(tmp_path):
 
     numpy 1.26 ships wheels up to CPython 3.12, so the project runs on 3.12.
     """
-    if not sys.platform.startswith("linux"):
-        pytest.skip("C import hooks are Linux-only")
     if subprocess.run(["uv", "python", "find", "3.12"], capture_output=True, env=clean_env()).returncode != 0:
         pytest.skip("needs CPython 3.12")
     project = tmp_path / "app"

@@ -37,7 +37,7 @@ Issues = "https://github.com/Heknon/subenv/issues"
 subenv = "subenv.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "setuptools>=77"]  # setuptools: tests build extensions with MSVC on Windows
 
 [build-system]
 requires = ["setuptools>=77"]

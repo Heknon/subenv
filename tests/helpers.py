@@ -108,17 +108,47 @@ def build_wheel(dest: Path, name: str, version: str, files: dict[str, str], requ
 
 
 def compile_extension(src: str, module: str, out_dir: Path, python: str = sys.executable) -> Path:
-    """Compile a single-file C extension for ``python``; returns the .so path."""
-    import sysconfig as _sc
+    """Compile a single-file C extension for ``python``; returns the extension's path.
 
+    ``cc`` on Linux and macOS; MSVC, found by setuptools, on Windows.
+    """
     info = json.loads(subprocess.check_output([
         python, "-c",
-        "import sysconfig,json;print(json.dumps({'inc':sysconfig.get_paths()['include'],'suffix':sysconfig.get_config_var('EXT_SUFFIX')}))",
+        "import sys,sysconfig,json,os;print(json.dumps({'inc':sysconfig.get_paths()['include'],"
+        "'suffix':sysconfig.get_config_var('EXT_SUFFIX'),'libs':os.path.join(sys.base_prefix,'libs')}))",
     ]))
     out_dir.mkdir(parents=True, exist_ok=True)
     c = out_dir / f"{module}.c"
     c.write_text(textwrap.dedent(src))
     so = out_dir / f"{module}{info['suffix']}"
+    if sys.platform == "win32":
+        import tempfile
+
+        from setuptools._distutils.ccompiler import new_compiler
+
+        compiler = new_compiler()
+        with tempfile.TemporaryDirectory() as build:
+            objects = compiler.compile([str(c)], output_dir=build, include_dirs=[info["inc"]])
+            # Python.h names python3X.lib itself; it lives in the interpreter's libs folder.
+            compiler.link_shared_object(objects, str(so), library_dirs=[info["libs"]],
+                                        export_symbols=[f"PyInit_{module}"], build_temp=build)
+        return so
     flags = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
     subprocess.check_call(["cc", "-shared", "-fPIC", "-O0", *flags, f"-I{info['inc']}", str(c), "-o", str(so)])
     return so
+
+
+def can_compile_extensions() -> bool:
+    """Whether compile_extension can work here: cc on Linux and macOS, MSVC on Windows."""
+    import shutil
+
+    if sys.platform != "win32":
+        return shutil.which("cc") is not None
+    try:
+        from setuptools._distutils.ccompiler import new_compiler
+
+        compiler = new_compiler()
+        compiler.initialize()
+        return True
+    except Exception:
+        return False
