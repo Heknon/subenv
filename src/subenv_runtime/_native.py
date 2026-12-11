@@ -1,9 +1,11 @@
-"""C-level import hooks for realm extensions (Linux, x86_64 and aarch64).
+"""C-level import hooks for realm extensions (Linux x86_64/aarch64, macOS, Windows).
 
 Extension modules import through CPython's C API (``PyImport_ImportModule("numpy.core")``),
 which never sees a realm's scoped ``__import__``. Before a realm extension initializes, this
-module loads it without running its init, then points the GOT slots it uses for the
-``PyImport_*`` functions at wrappers in ``_chook``. A wrapper finds which shared object
+module loads it without running its init, then points the import slots it uses for the
+``PyImport_*`` functions at wrappers in ``_chook``: GOT slots on Linux, read from the file
+by ``_elf``; Mach-O symbol pointers and PE import address tables on macOS and Windows,
+read from the loaded image by ``_chook.patch``. A wrapper finds which shared object
 called it and resolves the name through that object's realm, as Node resolves ``require``
 through the requesting file. Code outside realms keeps calling CPython directly.
 
@@ -29,12 +31,13 @@ def unavailable_reason():
     """Why C hooks cannot run in this interpreter, or None if they can."""
     if os.environ.get("SUBENV_NO_C_HOOKS"):
         return "turned off by SUBENV_NO_C_HOOKS"
-    if not sys.platform.startswith("linux"):
-        return f"not implemented on {sys.platform}"
     if sys.implementation.name != "cpython":
         return f"not implemented on {sys.implementation.name}"
-    if not _elf.supported_machine(sys.executable):
-        return "not implemented on this CPU architecture"
+    if sys.platform.startswith("linux"):
+        if not _elf.supported_machine(sys.executable):
+            return "not implemented on this CPU architecture"
+    elif sys.platform not in ("darwin", "win32"):
+        return f"not implemented on {sys.platform}"
     try:
         from . import _chook  # noqa: F401
     except ImportError:
@@ -55,7 +58,7 @@ class _State:
         self.guard_symbols = set()
         from . import _guard
 
-        if _guard.mode():
+        if _guard.mode() and hasattr(_chook, "guard_wrappers"):
             names = _guard.realm_names()
             self.guard_index = {name: i for i, name in enumerate(names)}
             _chook.guard_configure(_guard.mode(), names)
@@ -63,18 +66,20 @@ class _State:
             self.guard_symbols = set(guard)
             self.targets = {**guard, **self.targets}
         self.ctypes = ctypes
-        self.page = mmap.PAGESIZE
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
-        libc.mprotect.restype = ctypes.c_int
-        self.mprotect = libc.mprotect
-        self.iterate = libc.dl_iterate_phdr
+        self.elf = sys.platform.startswith("linux")
+        if self.elf:
+            self.page = mmap.PAGESIZE
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+            libc.mprotect.restype = ctypes.c_int
+            self.mprotect = libc.mprotect
+            self.iterate = libc.dl_iterate_phdr
         self.seen: set[str] = set()
-        self.owner: dict[str, object] = {}  # object path as the dynamic linker names it -> realm
+        self.owner: dict[str, object] = {}  # object path as the loader names it -> realm
         self.sites = []
         for r in registry.by_name.values():
             for site in {r.site, os.path.realpath(r.site)}:
-                self.sites.append((site + os.sep, r))
+                self.sites.append((os.path.normcase(site) + os.sep, r))
         self.patched_slots = 0
         self.thread_keys: dict[str, str] = {}
         _chook.configure(self.resolve_level, self.resolve_leaf, self.resolve_get, self.resolve_attr, self.resolve_realm, self.resolve_name)
@@ -84,8 +89,9 @@ class _State:
         r = self.owner.get(path)
         if r is not None:
             return r
+        key = os.path.normcase(path)  # Windows paths compare without case
         for site, realm in self.sites:
-            if path.startswith(site):
+            if key.startswith(site):
                 self.owner[path] = realm
                 return realm
         return None
@@ -144,6 +150,8 @@ class _State:
 
     # --- patching ------------------------------------------------------------------
     def loaded_objects(self):
+        if not self.elf:
+            return self.chook.images()
         ctypes = self.ctypes
 
         class Info(ctypes.Structure):
@@ -168,6 +176,12 @@ class _State:
                 self.patch(base, path)
 
     def patch(self, base, path):
+        if not self.elf:
+            slots = self.chook.patch(base, self.targets)
+            self.patched_slots += len(slots)
+            if any(symbol in self.guard_symbols for _slot, symbol in slots):
+                self.chook.guard_register(base, self.guard_index[self.realm_for(path).name])
+            return
         info = _elf.read_imports(path, self.targets)
         if info is None or not info.slots:
             return
@@ -199,7 +213,10 @@ class _State:
 
     def prepare_extension(self, origin):
         """Load ``origin`` without initializing it and hook it, before CPython runs its init."""
-        self.ctypes.CDLL(origin, mode=sys.getdlopenflags())
+        if sys.platform == "win32":
+            self.ctypes.CDLL(origin)  # the search flags CPython's extension loader uses
+        else:
+            self.ctypes.CDLL(origin, mode=sys.getdlopenflags())
         self.patch_new_objects()
 
 

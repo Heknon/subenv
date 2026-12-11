@@ -28,7 +28,6 @@ def test_every_exported_symbol_is_classified(path):
     assert unknown == []
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads ELF exports")
 @pytest.mark.parametrize("python", available_pythons())
 def test_local_interpreters_are_classified(python):
     """Distributions build CPython differently; whatever is installed here must be covered too."""
@@ -46,6 +45,19 @@ def test_hooks_and_table_agree():
     exported = set((DATA / f"cpython-exports-{version}.txt").read_text().split())
     hooked = {s for s in exported if capi.classify(s).kind == capi.HOOKED}
     assert set(_chook.wrappers()) & exported == hooked
+
+
+@pytest.mark.parametrize("symbol", [
+    # exported only by Windows builds (python3X.dll), so not in the lists above
+    "PyErr_SetExcFromWindowsErr", "PyErr_SetExcFromWindowsErrWithFilename",
+    "PyErr_SetExcFromWindowsErrWithFilenameObject", "PyErr_SetExcFromWindowsErrWithFilenameObjects",
+    "PyErr_SetFromWindowsErr", "PyErr_SetFromWindowsErrWithFilename", "PyExc_WindowsError",
+    "PyUnicode_AsMBCSString", "PyUnicode_DecodeCodePageStateful", "PyUnicode_DecodeMBCS",
+    "PyUnicode_DecodeMBCSStateful", "PyUnicode_EncodeCodePage", "Py_LegacyWindowsFSEncodingFlag",
+    "Py_LegacyWindowsStdioFlag", "_PyOS_SigintEvent", "_Py_get_osfhandle", "_Py_open_osfhandle",
+])
+def test_windows_exports_are_classified(symbol):
+    assert capi.classify(symbol).kind != capi.UNKNOWN
 
 
 @pytest.mark.parametrize(("symbol", "kind"), [

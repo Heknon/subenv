@@ -154,7 +154,8 @@ RULES: list[tuple[str, str, str]] = [
      r"|Sigset_Converter|Uid_Converter|Gid_Converter|closerange|dup|fopen_obj|wfopen|open|open_noraise"
      r"|read|write|write_noraise|fstat|fstat_noraise|stat|wgetcwd|wreadlink|wrealpath|normpath"
      r"|get_blocking|set_blocking|get_inheritable|set_inheritable|set_inheritable_async_safe|IsValidFD"
-     r"|FdIsInteractive|UniversalNewlineFgetsWithSize|SourceAsString|FreeCharPArray|GetBuiltWithAssert|strerror)", SHARED,
+     r"|FdIsInteractive|UniversalNewlineFgetsWithSize|SourceAsString|FreeCharPArray|GetBuiltWithAssert|strerror|get_osfhandle"
+     r"|open_osfhandle|get_osfhandle_noraise|open_osfhandle_noraise)", SHARED,
      "the interpreter and process"),
     # --- objects -------------------------------------------------------------------------
     (r"PyState_(AddModule|FindModule|RemoveModule)|_PyState_AddModule", ISOLATED,

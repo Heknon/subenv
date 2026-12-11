@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from helpers import available_pythons, compile_extension, run_python, write_dist_info, write_map, write_tree
+from helpers import (available_pythons, can_compile_extensions, compile_extension, run_python, write_dist_info,
+                     write_map, write_tree)
 
 PYTHONS = available_pythons()
 
@@ -329,7 +330,6 @@ static PyTypeObject Thing = {{
     .tp_name = "dep._speed.Thing",
     .tp_basicsize = sizeof(PyObject),
     .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = PyType_GenericNew,
 }};
 static PyMethodDef methods[] = {{
     {{"bump", bump, METH_NOARGS, NULL}},
@@ -346,6 +346,7 @@ static PyMethodDef methods[] = {{
 static struct PyModuleDef def = {{PyModuleDef_HEAD_INIT, "_speed", NULL, -1, methods}};
 PyMODINIT_FUNC PyInit__speed(void) {{
     PyObject *m = PyModule_Create(&def);
+    Thing.tp_new = PyType_GenericNew;  /* MSVC: an imported function's address is not a constant */
     if (!m || PyType_Ready(&Thing) < 0) return NULL;
     Py_INCREF(&Thing);
     PyModule_AddObject(m, "Thing", (PyObject *)&Thing);
@@ -355,10 +356,9 @@ PyMODINIT_FUNC PyInit__speed(void) {{
 }}
 """
 
-needs_cc = pytest.mark.skipif(
-    sys.platform == "win32" or not shutil.which("cc"), reason="needs a C compiler that builds extensions with cc"
-)
-needs_hooks = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="C import hooks are Linux-only")
+needs_cc = pytest.mark.skipif(not can_compile_extensions(), reason="needs a C compiler (cc, or MSVC on Windows)")
+needs_hooks = pytest.mark.skipif(sys.platform not in ("linux", "darwin", "win32"),
+                                 reason="C import hooks run on Linux, macOS and Windows")
 
 
 @needs_cc
@@ -430,8 +430,6 @@ def test_realm_objects_pickle_under_qualified_names(env, tmp_path):
 @needs_cc
 @pytest.mark.parametrize("hooks", [True, False], ids=["hooks", "no-hooks"])
 def test_smoke_reports_c_level_leak_only_without_hooks(env, tmp_path, hooks):
-    if hooks and not sys.platform.startswith("linux"):
-        pytest.skip("C import hooks are Linux-only")
     map_path, main = env
     realm_dep = map_path.parent / "realms" / "old" / "site" / "dep"
     leaky = 'PyObject *d = PyImport_ImportModuleLevel("dep.core", NULL, NULL, NULL, 0); if (d) { PyModule_AddObject(m, "core", d); }'
@@ -506,9 +504,13 @@ PROCESS_EXT = """
 #include <errno.h>
 static PyObject *touch(PyObject *self, PyObject *value) {
     /* process-wide changes a realm's native code can make */
+#ifdef _WIN32
+    int env = _putenv_s("SUBENV_GUARD_TEST", PyUnicode_AsUTF8(value)) ? -1 : 0;
+#else
     int env = setenv("SUBENV_GUARD_TEST", PyUnicode_AsUTF8(value), 1);
+#endif
     int env_errno = env ? errno : 0;
-    int sig = signal(SIGUSR2, SIG_IGN) == SIG_ERR;
+    int sig = signal(SIGTERM, SIG_IGN) == SIG_ERR;
     srand(7);
     return Py_BuildValue("(iiis)", env, env_errno, sig, getenv("SUBENV_GUARD_TEST"));
 }
@@ -523,7 +525,7 @@ GUARD_SCRIPT = """
     import dep._proc as main_proc
     print(main_proc.touch("main"))
     print(realm_proc.touch("realm"))
-    signal.signal(signal.SIGUSR1, signal.SIG_IGN)  # main's own call
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # main's own call
     try:
         old_sdk.process_wide()
         print("allowed")
@@ -545,14 +547,15 @@ def test_guard_attributes_and_refuses_process_wide_calls(env, tmp_path, mode):
     init.write_text(init.read_text() + textwrap.dedent("""
         def process_wide():
             import os, signal
-            signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.environ["SUBENV_GUARD_TEST"] = "py"
     """))
     proc = run_python(GUARD_SCRIPT, map_path=map_path, main_site=main, env={"SUBENV_GUARD": mode})
     lines = proc.stdout.splitlines()
     assert lines[0] == "(0, 0, 0, 'main')"  # main is never guarded
     events = eval(lines[3])
-    realm_c = [("c", "setenv", "environment"), ("c", "signal", "signals"), ("c", "srand", "c-random")]
+    setenv = "_putenv_s" if sys.platform == "win32" else "setenv"
+    realm_c = sorted([("c", setenv, "environment"), ("c", "signal", "signals"), ("c", "srand", "c-random")])
     realm_py = [("python", "os.putenv", "environment"), ("python", "signal.signal", "signals")]
     if mode == "off":
         assert lines[1:3] == ["(0, 0, 0, 'realm')", "allowed"] and events == []
@@ -568,5 +571,5 @@ def test_guard_attributes_and_refuses_process_wide_calls(env, tmp_path, mode):
     if mode == "log":
         assert reported == []
     else:
-        assert any("_proc" in l and "setenv()" in l for l in reported)
+        assert any("_proc" in l and f"{setenv}()" in l for l in reported)
         assert len(reported) == len(set(reported))  # once per function

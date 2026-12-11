@@ -9,7 +9,8 @@ them, reports it at sync, checks what importing the realm actually changed, and 
 refuse such calls at run time (``SUBENV_GUARD``).
 
 Each category lists the C library functions that change it (read from the realm's shared
-objects) and the Python calls, assignments and mutations that do (read from its source).
+objects: glibc's, libSystem's, and the Windows C runtime's and Win32's under their own
+names) and the Python calls, assignments and mutations that do (read from its source).
 """
 
 from __future__ import annotations
@@ -30,12 +31,13 @@ class Category:
 CATEGORIES: tuple[Category, ...] = (
     Category(
         "signals", "the signal handler table",
-        c_functions=("signal", "sigaction", "sigset", "bsd_signal", "sysv_signal", "sigvec"),
+        c_functions=("signal", "sigaction", "sigset", "bsd_signal", "sysv_signal", "sigvec", "SetConsoleCtrlHandler"),
         py_calls=("signal.signal", "signal.set_wakeup_fd", "signal.siginterrupt"),
     ),
     Category(
         "environment", "the environment",
-        c_functions=("setenv", "unsetenv", "putenv", "clearenv"),
+        c_functions=("setenv", "unsetenv", "putenv", "clearenv", "_putenv", "_wputenv", "_putenv_s", "_wputenv_s",
+                     "SetEnvironmentVariableA", "SetEnvironmentVariableW"),
         py_calls=("os.putenv", "os.unsetenv"),
         py_assigns=("os.environ[]", "os.environ"),
         py_mutators=("os.environ.update", "os.environ.setdefault", "os.environ.pop", "os.environ.popitem",
@@ -43,12 +45,13 @@ CATEGORIES: tuple[Category, ...] = (
     ),
     Category(
         "working-directory", "the working directory, root and umask",
-        c_functions=("chdir", "fchdir", "chroot", "umask"),
+        c_functions=("chdir", "fchdir", "chroot", "umask", "_chdir", "_wchdir", "SetCurrentDirectoryA",
+                     "SetCurrentDirectoryW", "_umask"),
         py_calls=("os.chdir", "os.fchdir", "os.chroot", "os.umask"),
     ),
     Category(
         "locale", "the C locale",
-        c_functions=("setlocale",),  # uselocale is per thread
+        c_functions=("setlocale", "_wsetlocale"),  # uselocale is per thread
         py_calls=("locale.setlocale", "locale.resetlocale"),
     ),
     Category(
@@ -60,14 +63,14 @@ CATEGORIES: tuple[Category, ...] = (
         "identity-limits", "the process's ids, session, priority and resource limits",
         c_functions=("setuid", "setgid", "seteuid", "setegid", "setreuid", "setregid", "setresuid",
                      "setresgid", "setgroups", "setsid", "setpgid", "setrlimit", "setrlimit64", "prlimit",
-                     "prlimit64", "setpriority", "nice", "prctl"),
+                     "prlimit64", "setpriority", "nice", "prctl", "SetPriorityClass"),
         py_calls=("os.setuid", "os.setgid", "os.seteuid", "os.setegid", "os.setreuid", "os.setregid",
                   "os.setresuid", "os.setresgid", "os.setgroups", "os.setsid", "os.setpgid", "os.nice",
                   "os.setpriority", "resource.setrlimit", "resource.prlimit"),
     ),
     Category(
         "c-random", "the C library's random state",
-        c_functions=("srand", "srandom", "srand48", "seed48", "lcong48"),
+        c_functions=("srand", "srandom", "srandomdev", "sranddev", "srand48", "seed48", "lcong48"),
     ),
     Category(
         "python-random", "the random module's shared generator",

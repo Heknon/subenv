@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import sys
-
 from . import Finding, register_check
-from .. import process_state
-from ..elf import imported_symbols
+from .. import binary, process_state
 from ..pyscan import scan
 
 _TEST_DIRS = frozenset({"tests", "test", "testing"})
@@ -21,7 +18,7 @@ def _is_test(rel: str) -> bool:
 def _shared_objects(dist):
     for rel in dist.files:
         name = rel.rsplit("/", 1)[-1]
-        if not rel.startswith("..") and (name.endswith(".so") or ".so." in name):
+        if not rel.startswith("..") and binary.is_library_name(name):
             yield rel
 
 
@@ -45,12 +42,12 @@ class ProcessStateCheck:
         for name in sorted(ctx.plan.private):
             dist = ctx.plan.staged[name]
             site = dist.dist_info.parent
-            if sys.platform.startswith("linux"):
-                for rel in _shared_objects(dist):
-                    for sym in imported_symbols(site / rel) or ():
-                        category = process_state.C_FUNCTION_CATEGORY.get(sym)
-                        if category:
-                            note(category, name, f"{rel.rsplit('/', 1)[-1]}: {sym}()")
+            for rel in _shared_objects(dist):
+                for sym in binary.imported_symbols(site / rel) or ():
+                    sym = sym.split("$", 1)[0]  # macOS variants: putenv$UNIX2003
+                    category = process_state.C_FUNCTION_CATEGORY.get(sym)
+                    if category:
+                        note(category, name, f"{rel.rsplit('/', 1)[-1]}: {sym}()")
             for rel in dist.files:
                 if not rel.endswith(".py") or rel.startswith("..") or _is_test(rel):
                     continue

@@ -16,14 +16,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from subenv.capi import is_python_symbol  # noqa: E402
-from subenv.elf import exported_symbols  # noqa: E402
+from subenv.binary import exported_symbols  # noqa: E402
 
-PROBE = (
-    "import sys, sysconfig, os, json; lib = sysconfig.get_config_var('LDLIBRARY') or ''; "
-    "libdir = sysconfig.get_config_var('LIBDIR') or ''; "
-    "print(json.dumps({'version': '%d.%d' % sys.version_info[:2], 'files': "
-    "[os.path.realpath(sys.executable)] + ([os.path.join(libdir, lib)] if '.so' in lib else [])}))"
-)
+PROBE = r"""
+import glob, json, os, sys, sysconfig
+files = [os.path.realpath(sys.executable)]
+lib = sysconfig.get_config_var("LDLIBRARY") or ""
+libdir = sysconfig.get_config_var("LIBDIR") or ""
+if lib.endswith((".so", ".dylib")) or ".so." in lib:
+    files.append(os.path.join(libdir, lib))
+if sys.platform == "darwin" and sysconfig.get_config_var("PYTHONFRAMEWORK"):
+    files.append(os.path.join(sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX"), lib))
+if sys.platform == "win32":
+    files += glob.glob(os.path.join(sys.base_prefix, "python3*.dll"))
+print(json.dumps({"version": "%d.%d" % sys.version_info[:2], "files": [f for f in files if os.path.isfile(f)]}))
+"""
 
 
 def interpreter_exports(python: str) -> tuple[str, set[str]]:
