@@ -54,11 +54,11 @@ _OBJECT_FAMILIES = (
     "ClassMethod", "StaticMethod", "Super", "Range", "RangeIter", "Zip", "Map", "Filter", "Enum",
     "Reversed", "Ellipsis", "NotImplemented", "None", "BaseObject", "Module", "ModuleDef", "ModuleSpec",
     "Marshal", "File", "StdPrinter", "Accu", "Arena", "Stack", "Trash", "Namespace", "ObjectArray",
-    "Union", "Template", "Interpolation", "Pickle", "FrameLocalsProxy", "Frame", "Code",
+    "Union", "Template", "Interpolation", "Pickle", "FrameLocalsProxy", "Frame", "Code", "WindowsConsoleIO",
 )
 _OBJECT_PRIVATE = (
     "Dealloc", "IncRef", "DecRef", "NewReference", "NewReferenceNoTotal", "ForgetReference",
-    "ResurrectReference", "SetImmortal", "SetImmortalUntracked", "SetRefcnt", "NoneStruct",
+    "ResurrectReference", "NegativeRefcount", "RefTotal", "SetImmortal", "SetImmortalUntracked", "SetRefcnt", "NoneStruct",
     "TrueStruct", "FalseStruct", "EllipsisObject", "NotImplementedStruct", "HashDouble", "HashBytes",
     "HashPointer", "HashPointerRaw", "BuildValue_SizeT", "VaBuildValue_SizeT", "VaBuildStack",
     "VaBuildStack_SizeT", "CheckFunctionResult", "Check_ArgsIterable", "FunctionAttributeOffsets",

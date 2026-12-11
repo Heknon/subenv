@@ -214,7 +214,9 @@ def test_c_level_import_resolves_through_realm(tmp_path):
 @native_cc
 def test_unsupported_c_api_blocks_in_process(tmp_path):
     # Holds the address of a function that edits the process-wide built-in module table.
-    source = LEAKY.replace("PyMODINIT_FUNC", "void *subenv_test_keep = (void *)PyImport_AppendInittab;\nPyMODINIT_FUNC", 1)
+    # Used, so no linker drops it (MSVC removes unreferenced data).
+    source = LEAKY.replace('PyModule_AddObject(m, "package", pkg);', 'PyModule_AddObject(m, "package", pkg);\n'
+                           '    PyModule_AddObject(m, "keep", PyLong_FromVoidPtr((void *)PyImport_AppendInittab));', 1)
     project = native_project(tmp_path, source)
     proc = subenv(project, "sync", check=False)
     assert proc.returncode == 1, proc.stdout

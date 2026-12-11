@@ -68,8 +68,10 @@ def _win32_environ():
             if not entry:
                 break
             at += (len(entry) + 1) * ctypes.sizeof(ctypes.c_wchar)
-            k, _, v = entry[1:].partition("=")  # names like "=C:" start with "="
-            out[entry[0] + k] = v
+            if entry.startswith("="):  # "=C:=C:\\dir": each drive's working directory, not a variable
+                continue
+            k, _, v = entry.partition("=")
+            out[k] = v
     finally:
         kernel32.FreeEnvironmentStringsW(block)
     return out

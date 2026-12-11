@@ -55,6 +55,7 @@ def test_hooks_and_table_agree():
     "PyUnicode_AsMBCSString", "PyUnicode_DecodeCodePageStateful", "PyUnicode_DecodeMBCS",
     "PyUnicode_DecodeMBCSStateful", "PyUnicode_EncodeCodePage", "Py_LegacyWindowsFSEncodingFlag",
     "Py_LegacyWindowsStdioFlag", "_PyOS_SigintEvent", "_Py_get_osfhandle", "_Py_open_osfhandle",
+    "_PyWindowsConsoleIO_Type", "_Py_NegativeRefcount", "_Py_RefTotal",
 ])
 def test_windows_exports_are_classified(symbol):
     assert capi.classify(symbol).kind != capi.UNKNOWN
