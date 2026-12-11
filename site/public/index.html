@@ -23,6 +23,7 @@
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:24px;scroll-behavior:smooth}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
 a{color:inherit}
 code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
@@ -339,12 +340,20 @@ isolation = "auto"                # auto | in-process</pre></div>
     });
   }
 
-  const links = [...document.querySelectorAll("#nav a")];
+  const nav = document.getElementById("nav");
+  const links = [...nav.querySelectorAll("a")];
+  let current = null;
   const mark = id => {
+    if (id === current) return;
+    current = id;
     for (const a of links) {
       const on = a.getAttribute("href") === "#" + id;
       a.classList.toggle("on", on);
-      if (on && window.innerWidth <= 860) a.scrollIntoView({ block: "nearest", inline: "nearest" });
+      // Only the nav strip scrolls; scrollIntoView would also move the page under the reader.
+      if (on && nav.scrollWidth > nav.clientWidth) {
+        const offset = a.getBoundingClientRect().left - nav.getBoundingClientRect().left;
+        nav.scrollTo({ left: nav.scrollLeft + offset - (nav.clientWidth - a.offsetWidth) / 2, behavior: "smooth" });
+      }
     }
   };
   const io = new IntersectionObserver(entries => {
