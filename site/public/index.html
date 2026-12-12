@@ -923,7 +923,7 @@ footer a:hover { color: var(--ink); }
       </a>
       <a href="https://pypi.org/project/subenv/">PyPI</a>
     </div>
-    <div class="meta-note">v0.3.0 (alpha) · Python 3.11–3.14<br>Linux, macOS &amp; Windows</div>
+    <div class="meta-note">v0.4.0 (alpha) · Python 3.11–3.14<br>Linux, macOS &amp; Windows</div>
   </div>
 </aside>
 
@@ -1349,26 +1349,27 @@ isolation = "auto"                # auto | in-process</pre>
     An object returned by a realm works in your app by duck typing, attributes, and methods, but <code>isinstance(err, urllib3.exceptions.HTTPError)</code> or <code>except urllib3.exceptions.HTTPError</code> against main's class will not match an error raised by the realm's <code>urllib3</code>.
   </div>
 
-  <p>Pass main's class or module to <code>everywhere()</code> to match main and every realm at once, or <code>realm(...).get()</code> for one specific realm. Both are fully typed:</p>
+  <p><code>subenv sync</code> generates a <code>subenv_realms.&lt;realm&gt;</code> module with the realm's packages as attributes (typed from the realm's own version), and <code>everywhere()</code> matches main and every realm at once:</p>
 
   <div class="block has-head">
-    <div class="block-head"><span>app.py: catching exceptions or checking types across realms</span></div>
+    <div class="block-head"><span>app.py: reaching a realm's version or catching across realms</span></div>
     <button class="copy" type="button">Copy</button>
-<pre><span class="k">import</span> requests
-<span class="k">from</span> urllib3.exceptions <span class="k">import</span> HTTPError
-<span class="k">from</span> subenv_runtime <span class="k">import</span> everywhere, realm
+<pre><span class="k">import</span> requests, urllib3
+<span class="k">from</span> subenv_realms <span class="k">import</span> legacy
+<span class="k">from</span> subenv_runtime <span class="k">import</span> everywhere
 
-LegacyHTTPError = <span class="f">realm</span>(<span class="s">"legacy"</span>).<span class="f">get</span>(HTTPError)  <span class="c"># the realm's class (typed)</span>
+legacy.urllib3.exceptions.SNIMissingWarning        <span class="c"># 1.26's API, typed from 1.26</span>
+LegacyHTTPError = legacy.<span class="f">get</span>(urllib3.exceptions.HTTPError)
 
 <span class="k">try</span>:
     requests.<span class="f">get</span>(<span class="s">"https://example.com"</span>, timeout=2)
-<span class="k">except</span> <span class="f">everywhere</span>(HTTPError) <span class="k">as</span> exc:               <span class="c"># main's copy and every realm's</span>
+<span class="k">except</span> <span class="f">everywhere</span>(urllib3.exceptions.HTTPError) <span class="k">as</span> exc:
     <span class="f">print</span>(<span class="s">"Caught:"</span>, exc)</pre>
   </div>
 
   <div class="callout">
     <strong>Editors and type checkers</strong>
-    <code>subenv sync</code> exposes your realms' own-named packages to Pyright, Pylance, mypy, ty, and Jedi so <code>import requests</code> resolves and autocompletes normally. Renamed private copies stay hidden so your code is checked against main's version. Realm names in <code>realm("...")</code> are typed as a <code>Literal</code>, catching typos at edit time.
+    <code>subenv sync</code> links realm packages for Pyright, Pylance, mypy, ty, and Jedi so <code>import requests</code> and <code>legacy.urllib3</code> both resolve and autocomplete against their real versions. Your own <code>import urllib3</code> stays checked against main's version, and misspelled realms or attributes are type errors. Realm names must be lower-case Python identifiers (e.g. <code>legacy_sdk</code>).
   </div>
 
   <div class="limit-grid">
