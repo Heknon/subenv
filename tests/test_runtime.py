@@ -28,6 +28,11 @@ DEP_V2 = {
             version = 2
         class DepError(Exception):
             pass
+        def only_in_v2():
+            pass
+        def moved():
+            pass
+        moved.__module__ = "dep"  # set by hand, the way numpy does
     """,
     "dep/sub/__init__.py": "from .leaf import value\n",
     "dep/sub/leaf.py": "value = 'main-leaf'\n",
@@ -49,6 +54,9 @@ DEP_V1 = {
             pass
         def boom():
             raise DepError("x")
+        def moved():
+            return 1
+        moved.__module__ = "dep"
     """,
     "dep/sub/__init__.py": "from .leaf import value\n",
     "dep/sub/leaf.py": "value = 'realm-leaf'\n",
@@ -160,6 +168,48 @@ def test_scoped_imports(env, python):
         "logger": "dep", "owner_realm": "old-sdk", "main_has_no_realm": True,
         "builtin_added": "added", "handle": 1,
     }
+
+
+def test_get_and_everywhere(env):
+    map_path, main = env
+    proc = run_python(
+        """
+        import json, dep, dep.core, old_sdk
+        from subenv_runtime import RealmError, everywhere, realm
+        r = realm("old-sdk")
+        out = {
+          "module": r.get(dep) is old_sdk.dep,
+          "class": r.get(dep.core.Thing).version,
+          "from_realm_copy": r.get(old_sdk.dep.core.DepError) is old_sdk.dep.core.DepError,
+          "hand_set_module": r.get(dep.core.moved)(),
+          "shared": r.get(json.dumps) is json.dumps,
+          "copies": [c.__module__ for c in everywhere(dep.core.DepError)],
+          "copies_from_realm": [c.__module__ for c in everywhere(old_sdk.dep.core.DepError)],
+          "single": len(everywhere(json.dumps)),
+        }
+        try:
+            old_sdk.dep.core.boom()
+        except everywhere(dep.core.DepError):
+            out["caught"] = True
+        for bad in (dep.core.only_in_v2, lambda: 0, 3):
+            try:
+                r.get(bad)
+            except RealmError as exc:
+                out.setdefault("errors", []).append(str(exc))
+        print(json.dumps(out))
+        """,
+        map_path=map_path, main_site=main,
+    )
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    errors = out.pop("errors")
+    assert out == {
+        "module": True, "class": 1, "from_realm_copy": True, "hand_set_module": 1, "shared": True,
+        "copies": ["dep.core", "_subenv.old_sdk.dep.core"],
+        "copies_from_realm": ["_subenv.old_sdk.dep.core", "dep.core"],
+        "single": 1, "caught": True,
+    }
+    assert errors[0] == "subenv realm 'old-sdk' has no dep.core.only_in_v2; its version of dep lacks it"
+    assert all("has no importable name" in e for e in errors[1:]), errors
 
 
 def test_realm_first_then_main(env):

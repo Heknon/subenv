@@ -12,6 +12,10 @@ import os
 import re
 import sys
 from importlib.machinery import ModuleSpec, PathFinder
+from types import ModuleType
+from typing import TypeVar, overload
+
+T = TypeVar("T")
 
 MAP_VERSION = 1
 QUALIFIED_ROOT = "_subenv"
@@ -119,11 +123,37 @@ class Realm:
         """The name ``name`` resolves to when imported from inside this realm, or None if unchanged."""
         return None
 
-    def import_module(self, name):
+    def import_module(self, name: str) -> ModuleType:
         """Import ``name`` as code in this realm sees it."""
         import importlib
 
         return _original_import_module(importlib)(self.qualify(name) or name)
+
+    @overload
+    def get(self, obj: type[T]) -> type[T]: ...
+    @overload
+    def get(self, obj: T) -> T: ...
+
+    def get(self, obj):
+        """This realm's copy of ``obj``: a module, or a class or function its module defines.
+
+        ``obj`` may come from main or from any realm. If this realm shares the package with
+        main, the result is main's object. Raises RealmError if this realm's version lacks it.
+        """
+        module, qualname = _origin(obj)
+        try:
+            found = self.import_module(module)
+        except ImportError as exc:
+            raise RealmError(f"subenv realm {self.name!r} cannot import {module}: {exc}") from None
+        for part in qualname.split(".") if qualname else ():
+            try:
+                found = getattr(found, part)
+            except AttributeError:
+                raise RealmError(
+                    f"subenv realm {self.name!r} has no {module}.{qualname}; its version of {module.partition('.')[0]} "
+                    "lacks it"
+                ) from None
+        return found
 
     def distribution_dirs(self, for_caller):
         """(directory, allowed normalized distribution names) visible to importlib.metadata."""
@@ -338,6 +368,73 @@ def realm(name: str) -> Realm:
     except KeyError:
         known = ", ".join(sorted(reg.by_name)) or "none"
         raise RealmError(f"no subenv realm named {name!r} (realms: {known})") from None
+
+
+@overload
+def everywhere(obj: type[T]) -> tuple[type[T], ...]: ...
+@overload
+def everywhere(obj: T) -> tuple[T, ...]: ...
+
+
+def everywhere(obj):
+    """Every copy of ``obj`` in this process: ``obj``, main's, then each realm's that has one.
+
+    For ``except everywhere(SomeError):`` and ``isinstance(x, everywhere(SomeClass))``.
+    """
+    import importlib
+
+    module, qualname = _origin(obj)
+    copies = [obj]
+    try:
+        main = _original_import_module(importlib)(module)
+        for part in qualname.split(".") if qualname else ():
+            main = getattr(main, part)
+        copies.append(main)
+    except (ImportError, AttributeError):
+        pass
+    for r in get_registry().by_name.values():
+        try:
+            copies.append(r.get(obj))
+        except RealmError:
+            pass
+    seen: set[int] = set()
+    return tuple(c for c in copies if not (id(c) in seen or seen.add(id(c))))
+
+
+def _unqualified(name: str) -> str:
+    """``_subenv.<key>.urllib3.exceptions`` -> ``urllib3.exceptions``; other names unchanged."""
+    if name.startswith(QUALIFIED_ROOT + "."):
+        parts = name.split(".", 2)
+        if len(parts) == 3:
+            return parts[2]
+    return name
+
+
+def _origin(obj) -> tuple[str, str]:
+    """(plain module name, qualified name inside it) of a module, class or function."""
+    if isinstance(obj, ModuleType):
+        return _unqualified(obj.__name__), ""
+    module, qualname = getattr(obj, "__module__", None), getattr(obj, "__qualname__", None)
+    if not isinstance(module, str) or not isinstance(qualname, str) or "<" in qualname:  # <lambda>, <locals>
+        raise RealmError(
+            f"{obj!r} has no importable name; pass a module, or a class or function defined at module level"
+        )
+    module = _unqualified(module)
+    if _lookup(sys.modules.get(module), qualname) is not obj:
+        # __module__ set by hand (numpy's "numpy" for numpy.core.multiarray functions): find the real home.
+        for name, mod in list(sys.modules.items()):
+            if _lookup(mod, qualname) is obj:
+                return _unqualified(name), qualname
+    return module, qualname
+
+
+def _lookup(module, qualname):
+    found = module
+    for part in qualname.split("."):
+        found = getattr(found, part, None)
+        if found is None:
+            return None
+    return found
 
 
 def realms() -> list[Realm]:

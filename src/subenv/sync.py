@@ -176,7 +176,9 @@ def sync(project: Project, options: SyncOptions | None = None, uv: Uv | None = N
         if not ctx.reused and ctx.entry is not None:
             _run_installed_checks(ctx, options, contexts, layout)
 
-    layout.write_map([c.entry for c in contexts if c.entry and not c.error])
+    entries = [c.entry for c in contexts if c.entry and not c.error]
+    layout.write_map(entries)
+    layout.write_typing(entries)
     for ctx in contexts:
         if ctx.error:
             continue

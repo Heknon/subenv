@@ -8,6 +8,8 @@
         runtime/subenv_runtime/                 copy of the runtime package
         realms/<key>/venv/                      the realm's full closure, installed by uv
         realms/<key>/site/                      in-process tier: the private packages only
+        typing/                                 links to the realms' own-named packages, for type
+                                                checkers and IDEs (the runtime's finder serves them first)
 """
 
 from __future__ import annotations
@@ -54,6 +56,10 @@ class Layout:
     def pth_path(self) -> Path:
         return self.interpreter.purelib / PTH_NAME
 
+    @property
+    def typing_dir(self) -> Path:
+        return self.base / "typing"
+
     def realm_root(self, key: str) -> Path:
         return self.base / "realms" / key
 
@@ -74,7 +80,31 @@ class Layout:
             shutil.rmtree(dest)
         shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         rel = Path(os.path.relpath(self.runtime_dir, self.interpreter.purelib)).as_posix()
-        self.pth_path.write_text(f"{rel}\nimport subenv_runtime._pth\n", encoding="utf-8")
+        typing = Path(os.path.relpath(self.typing_dir, self.interpreter.purelib)).as_posix()
+        # Type checkers take sys.path from the interpreter, so they see typing/. The runtime's
+        # finder claims those names first, and _pth drops the path if the runtime is off.
+        self.pth_path.write_text(f"{rel}\n{typing}\nimport subenv_runtime._pth\n", encoding="utf-8")
+
+    def write_typing(self, entries: list[dict]) -> None:
+        """Link each realm's own-named packages into typing/, where type checkers find them.
+
+        Only plain names: one copy of each exists in the process, so the checker sees what runs.
+        A realm's private copy of a package main also has stays hidden; main code gets main's.
+        """
+        if self.typing_dir.exists():
+            _remove_tree(self.typing_dir)
+        self.typing_dir.mkdir(parents=True)
+        for entry in entries:
+            site = self.base / entry["site"]
+            for prefix in entry.get("plain", ()):
+                *parents, leaf = prefix.split(".")
+                src_dir, dest_dir = site.joinpath(*parents), self.typing_dir.joinpath(*parents)
+                if not src_dir.is_dir():
+                    continue
+                for src in sorted(src_dir.iterdir()):
+                    if src.name in (leaf, f"{leaf}-stubs") or (src.is_file() and src.name.split(".", 1)[0] == leaf):
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        _link(src, dest_dir / src.name)
 
     def write_map(self, entries: list[dict]) -> None:
         self.base.mkdir(parents=True, exist_ok=True)
@@ -116,3 +146,49 @@ def link_or_copy(src: Path, dest: Path) -> None:
         os.link(src, dest)
     except OSError:
         shutil.copy2(src, dest)
+
+
+def _link(src: Path, dest: Path) -> None:
+    """A symbolic link; on Windows without the privilege, a junction or a hard link, else a copy."""
+    if dest.exists() or dest.is_symlink():
+        return
+    try:
+        os.symlink(src, dest, target_is_directory=src.is_dir())
+        return
+    except OSError:
+        pass
+    if src.is_dir():
+        try:
+            import _winapi
+
+            _winapi.CreateJunction(str(src), str(dest))
+        except (ImportError, OSError):
+            shutil.copytree(src, dest)
+        return
+    try:
+        os.link(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove ``path`` without following links or junctions into the realms they point at."""
+    for entry in path.iterdir():
+        if _is_link(entry):
+            try:
+                entry.unlink()
+            except OSError:  # a directory link on Windows
+                os.rmdir(entry)
+        elif entry.is_dir():
+            _remove_tree(entry)
+        else:
+            entry.unlink()
+    path.rmdir()
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or on Windows any reparse point (a junction)."""
+    if path.is_symlink():
+        return True
+    attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    return bool(attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT

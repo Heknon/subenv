@@ -219,13 +219,35 @@ On macOS and Windows the compiled ones are blocked, because their C code imports
 A realm's renamed classes are different classes from main's. A realm object works in main
 by duck typing, but `isinstance` and `except` against main's class don't match it, so
 `except urllib3.exceptions.HTTPError` in app code does not catch the realm's urllib3
-errors. subenv warns when the project uses a package a realm renames. To name a realm's
-copy explicitly:
+errors. subenv warns when the project uses a package a realm renames. To reach the realm's
+copies, pass main's object:
 
 ```python
-import subenv_runtime
-realm_urllib3 = subenv_runtime.realm("legacy").import_module("urllib3")
+from urllib3.exceptions import HTTPError
+from subenv_runtime import everywhere, realm
+
+LegacyHTTPError = realm("legacy").get(HTTPError)   # the realm's class (a module works too)
+
+try:
+    ...
+except everywhere(HTTPError):                       # main's copy and every realm's
+    ...
 ```
+
+`get` follows the object's module and qualified name, so it works for modules and for
+classes and functions defined at module level. It returns main's object when the realm
+shares the package, and raises `RealmError` when the realm's version lacks it. Both are
+typed (`get(HTTPError)` is `type[HTTPError]`), so editors complete them, with main's
+version's members. `realm("legacy").import_module("urllib3")` takes a name instead.
+
+### Editors and type checkers
+
+A realm's own-named packages (the ones you moved there, like `legacy_sdk`) live outside
+site-packages. `subenv sync` links them into `.venv/subenv/typing`, which `_subenv.pth` puts
+on `sys.path`, so Pyright, Pylance, mypy and Jedi resolve `import legacy_sdk` and complete it.
+At run time the finder serves those names first, and with `SUBENV_DISABLE=1` the path is
+dropped. A realm's private copy of a package main also has stays out of it: your code is
+checked against main's version, which is the one it gets.
 
 Other limits:
 
