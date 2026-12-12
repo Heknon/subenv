@@ -126,11 +126,19 @@ def test_owner_installed_in_main(tmp_path):
         make_plan(spec, lock, {"thing": _dist(tmp_path, "thing", "2", ["thing"])}, {"thing": _dist(tmp_path, "thing", "1", ["thing"])})
 
 
+@pytest.mark.parametrize("name", ["legacy-sdk", "Legacy", "3d", "class", "bad name", ""])
+def test_realm_names_are_identifiers(name):
+    with pytest.raises(SubenvError, match="not a lower-case Python identifier"):
+        RealmSpec(name, ("x",)).validate()
+
+
 def test_realm_spec_key():
-    assert RealmSpec("legacy-sdk", ("x",)).key == "legacy_sdk"
-    assert RealmSpec("3d.lib", ("x",)).key == "r_3d_lib"
-    with pytest.raises(SubenvError):
-        RealmSpec("bad name", ("x",)).validate()
+    from subenv.sources import suggest_realm_name
+
+    RealmSpec("legacy_sdk2", ("x",)).validate()
+    assert RealmSpec("legacy_sdk2", ("x",)).key == "legacy_sdk2"
+    assert [suggest_realm_name(n) for n in ("legacy-sdk", "3d.lib", "class", "Zope.Interface")] == [
+        "legacy_sdk", "r_3d_lib", "class_", "zope_interface"]
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cc"), reason="builds ELF files")

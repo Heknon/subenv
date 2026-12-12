@@ -8,8 +8,9 @@
         runtime/subenv_runtime/                 copy of the runtime package
         realms/<key>/venv/                      the realm's full closure, installed by uv
         realms/<key>/site/                      in-process tier: the private packages only
-        typing/                                 links to the realms' own-named packages, for type
-                                                checkers and IDEs (the runtime's finder serves them first)
+        typing/                                 links to the realms' packages, for type checkers
+                                                and IDEs (the runtime's finder serves them first)
+        runtime/subenv_realms/<realm>.py         generated: the realm's packages as attributes
 """
 
 from __future__ import annotations
@@ -85,32 +86,51 @@ class Layout:
         # finder claims those names first, and _pth drops the path if the runtime is off.
         self.pth_path.write_text(f"{rel}\n{typing}\nimport subenv_runtime._pth\n", encoding="utf-8")
 
-    def write_realm_names(self, entries: list[dict]) -> None:
-        """Make the runtime's RealmName a Literal of these realms, so a misspelled realm() fails type checks."""
+    def write_realm_modules(self, entries: list[dict]) -> None:
+        """Write ``subenv_realms.<realm>`` and the runtime's RealmName next to the runtime copy.
+
+        Each module re-exports the realm's own packages for type checkers (``legacy.urllib3`` is
+        the realm's urllib3, typed from its source through typing/) and imports them on first
+        use at run time. RealmName becomes a Literal, so a misspelled realm() fails type checks.
+        """
         names = sorted(e["name"] for e in entries)
-        target = self.runtime_dir / "subenv_runtime" / "_realm_names.py"
-        body = f"Literal[{', '.join(json.dumps(n) for n in names)}]" if names else "str"
-        target.write_text(
+        literal = f"Literal[{', '.join(json.dumps(n) for n in names)}]" if names else "str"
+        (self.runtime_dir / "subenv_runtime" / "_realm_names.py").write_text(
             '"""Written by subenv sync: the realms of this project."""\n\n'
-            "from typing import Literal\n\n"
-            f"RealmName = {body}\n",
+            f"from typing import Literal\n\nRealmName = {literal}\n",
             encoding="utf-8",
         )
+        package = self.runtime_dir / "subenv_realms"
+        if package.exists():
+            shutil.rmtree(package)
+        package.mkdir(parents=True)
+        (package / "py.typed").write_text("", encoding="utf-8")
+        (package / "__init__.py").write_text(
+            '"""This project\'s realms, written by subenv sync: ``from subenv_realms import <realm>``."""\n\n'
+            f"__all__ = {names!r}\n",
+            encoding="utf-8",
+        )
+        for entry in entries:
+            (package / f"{entry['name']}.py").write_text(_realm_module(entry), encoding="utf-8")
 
     def write_typing(self, entries: list[dict]) -> None:
-        """Link each realm's own-named packages into typing/, where type checkers find them.
+        """Link the realms' packages into typing/, where type checkers find them.
 
-        Only plain names: one copy of each exists in the process, so the checker sees what runs.
-        A realm's private copy of a package main also has stays hidden; main code gets main's.
+        Own-named packages go in at their names: one copy of each exists in the process, so the
+        checker sees what runs. Private copies of packages main also has go in under
+        ``_subenv/<key>/``, the name ``subenv_realms.<realm>`` re-exports; main code importing
+        the plain name is still checked against main's version, the one it gets.
         """
         if self.typing_dir.exists():
             _remove_tree(self.typing_dir)
         self.typing_dir.mkdir(parents=True)
         for entry in entries:
             site = self.base / entry["site"]
-            for prefix in entry.get("plain", ()):
+            places = [(p, self.typing_dir) for p in entry.get("plain", ())]
+            places += [(p, self.typing_dir / "_subenv" / entry["key"]) for p in entry.get("qualified", ())]
+            for prefix, root in places:
                 *parents, leaf = prefix.split(".")
-                src_dir, dest_dir = site.joinpath(*parents), self.typing_dir.joinpath(*parents)
+                src_dir, dest_dir = site.joinpath(*parents), root.joinpath(*parents)
                 if not src_dir.is_dir():
                     continue
                 for src in sorted(src_dir.iterdir()):
@@ -158,6 +178,61 @@ def link_or_copy(src: Path, dest: Path) -> None:
         os.link(src, dest)
     except OSError:
         shutil.copy2(src, dest)
+
+
+def _realm_module(entry: dict) -> str:
+    name, key = entry["name"], entry["key"]
+    exports: dict[str, list[str]] = {}
+    for prefix in (*entry.get("plain", ()), *entry.get("qualified", ())):
+        exports.setdefault(prefix.split(".", 1)[0], []).append(prefix)
+    reserved = {"get", "TYPE_CHECKING", "TypeVar", "overload", "annotations"}
+    exports = {top: prefixes for top, prefixes in sorted(exports.items()) if top not in reserved}
+    qualified = {p.split(".", 1)[0] for p in entry.get("qualified", ())}
+    static = []
+    for top, prefixes in exports.items():
+        source = f"_subenv.{key}." if top in qualified else ""
+        static += [f"    import {source}{p}" for p in prefixes if "." in p]
+        static.append(f"    from _subenv.{key} import {top} as {top}" if source else f"    import {top} as {top}")
+    table = {top: tuple(prefixes) for top, prefixes in exports.items()}
+    return "\n".join([
+        f'"""Realm {name!r}, written by subenv sync.',
+        "",
+        f"Its own packages are attributes, typed from this realm's copies: {name}.{next(iter(exports), 'pkg')}.",
+        '"""',
+        "",
+        "from __future__ import annotations",
+        "",
+        "from typing import TYPE_CHECKING, TypeVar, overload",
+        "",
+        "if TYPE_CHECKING:",
+        *(static or ["    pass"]),
+        "",
+        '_T = TypeVar("_T")',
+        f"_EXPORTS = {table!r}",
+        f"__all__ = {sorted({'get', *exports})!r}",
+        "",
+        "",
+        "@overload",
+        "def get(obj: type[_T]) -> type[_T]: ...",
+        "@overload",
+        "def get(obj: _T) -> _T: ...",
+        "def get(obj):",
+        f'    """This realm\'s copy of obj, a module, class or function from main or any realm."""',
+        "    from subenv_runtime import realm",
+        "",
+        f"    return realm({name!r}).get(obj)",
+        "",
+        "",
+        "if not TYPE_CHECKING:  # hidden from type checkers, so a misspelled attribute is an error",
+        "    def __getattr__(attr):",
+        "        from subenv_runtime._realm_module import attribute",
+        "",
+        f"        return attribute({name!r}, _EXPORTS, attr, globals())",
+        "",
+        "    def __dir__():",
+        "        return sorted({*globals(), *_EXPORTS})",
+        "",
+    ])
 
 
 def _link(src: Path, dest: Path) -> None:

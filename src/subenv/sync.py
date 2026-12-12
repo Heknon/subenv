@@ -179,7 +179,7 @@ def sync(project: Project, options: SyncOptions | None = None, uv: Uv | None = N
     entries = [c.entry for c in contexts if c.entry and not c.error]
     layout.write_map(entries)
     layout.write_typing(entries)
-    layout.write_realm_names(entries)
+    layout.write_realm_modules(entries)
     for ctx in contexts:
         if ctx.error:
             continue

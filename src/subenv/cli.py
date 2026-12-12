@@ -12,6 +12,7 @@ from . import __version__
 from .errors import SubenvError
 from .layout import Layout
 from .names import requirement_name
+from .sources import RealmSpec, suggest_realm_name
 from .project import Project, probe
 from .sync import SyncOptions, SyncResult, sync
 from .tomlw import _key, _value
@@ -81,7 +82,8 @@ def _realm_header(name: str) -> str:
 def cmd_add(args) -> int:
     project = Project.discover(args.project)
     names = [requirement_name(r) for r in args.requirements]
-    name = args.name or names[0]
+    name = args.name or suggest_realm_name(names[0])
+    RealmSpec(name=name, requires=tuple(args.requirements)).validate()
     if name in project.tool.get("realms", {}):
         raise SubenvError(f"realm {name!r} already exists; edit [tool.subenv.realms.{name}] in pyproject.toml")
     uv = Uv(verbose=args.verbose)
@@ -170,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("add", help="put packages in a new realm (and out of [project.dependencies])")
     s.add_argument("requirements", nargs="+", help="requirements the realm holds, e.g. 'legacy-sdk>=3'")
-    s.add_argument("--name", help="realm name (default: the first requirement's name)")
+    s.add_argument("--name", help="realm name, a lower-case identifier (default: the first requirement's name, e.g. legacy_sdk)")
     s.add_argument("--isolation", default="auto", help="auto (default) or in-process")
     s.add_argument("--no-sync", action="store_true", help="only edit pyproject.toml")
     s.set_defaults(func=cmd_add)
