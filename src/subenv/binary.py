@@ -32,6 +32,9 @@ class Binary:
     imported: set[str] = field(default_factory=set)
     exported: set[str] = field(default_factory=set)
     imported_from: dict[str, set[str]] = field(default_factory=dict)  # PE: lower-case DLL name -> symbols
+    # Imports the loader looks up in the process's global scope, where an RTLD_GLOBAL library
+    # can answer: all of an ELF object's, a Mach-O image's flat-namespace ones, none on Windows.
+    global_imports: set[str] = field(default_factory=set)
 
 
 def read(path: Path) -> Binary | None:
@@ -112,6 +115,7 @@ def _elf(data: bytes) -> Binary:
                     out.imported.add(_cstr(data, strtab + st_name))
                 elif (st_info >> 4) in (1, 2):  # GLOBAL or WEAK
                     out.exported.add(_cstr(data, strtab + st_name))
+    out.global_imports = set(out.imported)
     return out
 
 
@@ -145,6 +149,7 @@ def _macho(data: bytes) -> Binary:
         for _cpu, thin in slices[1:]:  # an import any slice makes is one this file makes
             other = _thin(thin)
             out.imported |= other.imported
+            out.global_imports |= other.global_imports
         return out
     return _thin(data)
 
@@ -153,7 +158,8 @@ def _thin(data: bytes) -> Binary:
     is64 = _MACHO_MAGIC.get(data[:4])
     if is64 is None:
         raise ValueError("not a Mach-O slice")
-    ncmds, = struct.unpack_from("<I", data, 16)
+    ncmds, flags = struct.unpack_from("<II", data, 16)[0], struct.unpack_from("<I", data, 24)[0]
+    two_level = bool(flags & 0x80)  # MH_TWOLEVEL: each import names the library it comes from
     pos = 32 if is64 else 28
     out = Binary("macho")
     for _ in range(ncmds):
@@ -169,7 +175,7 @@ def _thin(data: bytes) -> Binary:
             symoff, nsyms, stroff, _strsize = struct.unpack_from("<IIII", data, pos + 8)
             entry, fmt = (16, "<IBBHQ") if is64 else (12, "<IBBHI")
             for i in range(nsyms):
-                n_strx, n_type, _sect, _desc, _value = struct.unpack_from(fmt, data, symoff + i * entry)
+                n_strx, n_type, _sect, desc, _value = struct.unpack_from(fmt, data, symoff + i * entry)
                 if n_type & 0xE0 or not n_type & 0x01 or not n_strx:  # debug entries; not external
                     continue
                 kind = n_type & 0x0E
@@ -177,6 +183,8 @@ def _thin(data: bytes) -> Binary:
                 sym = sym[1:] if sym.startswith("_") else sym
                 if kind == 0x0:  # N_UNDF
                     out.imported.add(sym)
+                    if not two_level or (desc >> 8) & 0xFF == 0xFE:  # flat, or DYNAMIC_LOOKUP_ORDINAL
+                        out.global_imports.add(sym)
                 elif kind == 0xE and not n_type & 0x10:  # N_SECT, not private extern
                     out.exported.add(sym)
         pos += size

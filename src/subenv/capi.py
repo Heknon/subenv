@@ -74,7 +74,7 @@ RULES: list[tuple[str, str, str]] = [
     (r"PyImport_(ImportModule|ImportModuleLevel|ImportModuleLevelObject|Import|ImportModuleNoBlock"
      r"|GetModule|ImportModuleAttr|ImportModuleAttrString|AddModule|AddModuleObject|AddModuleRef"
      r"|ExecCodeModule|ExecCodeModuleEx|ExecCodeModuleObject|ExecCodeModuleWithPathnames)", HOOKED, _HOOK),
-    (r"_PyImport_(GetModuleAttr|GetModuleAttrString|SetModule|SetModuleString)", HOOKED, _HOOK),
+    (r"_PyImport_(GetModuleAttr|GetModuleAttrString|SetModule|SetModuleString|GetModuleId)", HOOKED, _HOOK),
     (r"PyCapsule_Import", HOOKED, _HOOK),
     (r"PyImport_GetModuleDict", SHARED,
      "sys.modules itself; names looked up in it directly bypass realms, which the smoke test checks"),
@@ -84,7 +84,10 @@ RULES: list[tuple[str, str, str]] = [
      "keyed by path or module object, not by package name"),
     (r"PyImport_(AppendInittab|ExtendInittab|Inittab)", BLOCK,
      "the built-in module table is process-wide and read at startup"),
-    (r"_PyImport_\w+", BLOCK, "CPython's internal import machinery"),
+    (r"_PyImport_(AcquireLock|ReleaseLock)", SHARED, "the import lock: it orders imports, it names nothing"),
+    (r"_PyImport_(IsInitialized|CheckSubinterpIncompatibleExtensionAllowed)", SHARED, "reads the import system's state"),
+    (r"_PyImport_Frozen(Bootstrap|Stdlib|Test)", SHARED, "frozen modules are the standard library's"),
+    (r"_PyImport_\w+", BLOCK, "CPython's internal import machinery: registers or finds modules by name"),
     (r"_PyEval_(ImportName|ImportFrom|LoadName|LoadGlobalStackRef)", BLOCK,
      "the interpreter's own name lookup, outside the C import hooks"),
     # --- per-thread and per-interpreter dicts: keys chosen by each extension ----------
@@ -105,11 +108,17 @@ RULES: list[tuple[str, str, str]] = [
      r"|Py_SetRecursionLimit|PyConfig_Set|_Py_SetLocaleFromEnv|_Py_SetTier2Optimizer",
      WARN, "changes an interpreter-wide setting"),
     # --- embedding ---------------------------------------------------------------------
+    (r"Py_(SetPath|SetProgramName|SetPythonHome|SetStandardStreamEncoding)", WARN,
+     "configures a later Py_Initialize; after startup it only changes what Py_GetPath and the like report, "
+     "for main too"),
     (r"Py_(Initialize|InitializeEx|InitializeFromConfig|InitializeFromInitConfig|Finalize|FinalizeEx"
-     r"|Main|BytesMain|RunMain|FrozenMain|NewInterpreter|NewInterpreterFromConfig|EndInterpreter"
-     r"|SetPath|SetProgramName|SetPythonHome|SetStandardStreamEncoding|PreInitialize"
+     r"|Main|BytesMain|RunMain|FrozenMain|NewInterpreter|NewInterpreterFromConfig|EndInterpreter|PreInitialize"
      r"|PreInitializeFromArgs|PreInitializeFromBytesArgs)", BLOCK, _EMBED),
     (r"PyConfig_(Get|GetInt|Names)", SHARED, "reads the interpreter's configuration"),
+    (r"(PyConfig|PyPreConfig)_(InitPythonConfig|InitIsolatedConfig|Clear|SetString|SetBytesString|SetArgv"
+     r"|SetBytesArgv|SetWideStringList|Read)|PyStatus_\w+|PyWideStringList_(Append|Insert)|PyInitConfig_\w+",
+     ISOLATED, "fills or frees a configuration struct the caller owns; only Py_InitializeFromConfig applies one, "
+     "and that is blocked"),
     (r"_?(PyConfig|PyPreConfig|PyStatus|PyWideStringList|PyInitConfig|PyInterpreterConfig|PyPathConfig"
      r"|PyArgv|PyRuntime|PyRuntimeState)(_\w+)?", BLOCK, _EMBED),
     (r"_Py_(InitializeMain|PreInitializeFromConfig|PreInitializeFromPyArgv|NewInterpreter|InitCleanup"

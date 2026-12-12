@@ -24,9 +24,7 @@ class SmokeCheck:
     name = "smoke"
     stage = "installed"
 
-    def run(self, ctx) -> list[Finding]:
-        main_prefixes = {p for d in ctx.main_installed.values() for p in d.prefixes}
-        preload = sorted(p for p in ctx.plan.qualified_prefixes if p in main_prefixes)
+    def _report(self, ctx, preload: list[str]) -> dict | Finding:
         with tempfile.TemporaryDirectory() as tmp:
             req = Path(tmp) / "request.json"
             req.write_text(json.dumps({"realm": ctx.plan.spec.name, "preload": preload}))
@@ -37,17 +35,22 @@ class SmokeCheck:
                     env={**os.environ, "SUBENV_GUARD": "log"},  # count process-wide calls, refuse none
                 )
             except subprocess.TimeoutExpired:
-                return [Finding(self.name, "warning", f"smoke test did not finish in {TIMEOUT}s; the realm is unverified")]
-        report = None
+                return Finding(self.name, "warning", f"smoke test did not finish in {TIMEOUT}s; the realm is unverified")
         lines = proc.stdout.strip().splitlines()
         if proc.returncode == 0 and lines:
             try:
-                report = json.loads(lines[-1])
+                return json.loads(lines[-1])
             except json.JSONDecodeError:
-                report = None
-        if report is None:
-            tail = (proc.stderr.strip().splitlines() or [f"exit status {proc.returncode}"])[-1]
-            return [Finding(self.name, "blocker", f"importing the realm next to main crashed the interpreter: {tail}", IN_PROCESS)]
+                pass
+        tail = (proc.stderr.strip().splitlines() or [f"exit status {proc.returncode}"])[-1]
+        return Finding(self.name, "blocker", f"importing the realm next to main crashed the interpreter: {tail}", IN_PROCESS)
+
+    def run(self, ctx) -> list[Finding]:
+        main_prefixes = {p for d in ctx.main_installed.values() for p in d.prefixes}
+        preload = sorted(p for p in ctx.plan.qualified_prefixes if p in main_prefixes)
+        report = self._report(ctx, preload)
+        if isinstance(report, Finding):
+            return [report]
 
         out: list[Finding] = []
         leaks = [f"{x['module']}.{x['attribute']} is main's {x['refers_to']}" for x in report["leaks"]]
@@ -64,9 +67,23 @@ class SmokeCheck:
             ))
         prefix = f"_subenv.{ctx.plan.spec.key}."
         roots = ctx.plan.owner_prefixes | {prefix + p for p in ctx.plan.qualified_prefixes}
-        broken = [f"{x['module']}: {x['error']}" for x in report["errors"] if x["module"] in roots]
-        if broken:
-            out.append(Finding(self.name, "blocker", f"realm packages fail to import next to main: {_summary(broken)}", IN_PROCESS))
+        broken = {x["module"]: x["error"] for x in report["errors"] if x["module"] in roots}
+        alone: dict[str, str] = {}
+        if broken and preload:  # a package that fails without main's copies too fails for its own reasons
+            again = self._report(ctx, [])
+            if isinstance(again, dict):
+                alone = {x["module"]: x["error"] for x in again["errors"] if x["module"] in broken}
+        elif broken:
+            alone = dict(broken)
+        caused = [f"{m}: {e}" for m, e in broken.items() if m not in alone]
+        if caused:
+            out.append(Finding(self.name, "blocker", f"realm packages fail to import next to main: {_summary(caused)}", IN_PROCESS))
+        own = [f"{m}: {e}" for m, e in broken.items() if m in alone]
+        if own:
+            out.append(Finding(
+                self.name, "warning",
+                f"realm packages fail to import even without main's copies loaded (a missing dependency or an unsupported platform): {_summary(own)}",
+            ))
         errors = [f"{x['module']}: {x['error']}" for x in report["errors"] if x["module"] not in roots]
         if errors:
             out.append(Finding(self.name, "info", f"{len(errors)} realm module(s) did not import here (often platform-specific): {_summary(errors)}"))

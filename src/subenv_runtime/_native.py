@@ -65,6 +65,9 @@ class _State:
             guard = _chook.guard_wrappers()
             self.guard_symbols = set(guard)
             self.targets = {**guard, **self.targets}
+        # Realm code that asks dlsym or GetProcAddress for one of these gets the wrapper too.
+        _chook.set_lookups(self.targets)
+        self.targets = {**self.targets, **_chook.lookup_wrappers()}
         self.ctypes = ctypes
         self.elf = sys.platform.startswith("linux")
         if self.elf:
@@ -179,7 +182,7 @@ class _State:
         if not self.elf:
             slots = self.chook.patch(base, self.targets)
             self.patched_slots += len(slots)
-            if any(symbol in self.guard_symbols for _slot, symbol in slots):
+            if self.guard_symbols and slots:  # dlsym can reach a guarded function too
                 self.chook.guard_register(base, self.guard_index[self.realm_for(path).name])
             return
         info = _elf.read_imports(path, self.targets)
@@ -208,7 +211,7 @@ class _State:
             self.patched_slots += 1
         for p in touched & ro_pages:
             self.mprotect(p, page, 1)  # PROT_READ, as RELRO left it
-        if any(symbol in self.guard_symbols for _offset, symbol in info.slots):
+        if self.guard_symbols:  # dlsym can reach a guarded function too
             self.chook.guard_register(base + info.slots[0][0], self.guard_index[self.realm_for(path).name])
 
     def prepare_extension(self, origin):
