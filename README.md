@@ -193,8 +193,8 @@ if main installed it, so this is reported rather than refused. subenv finds it t
 
 Tried on Linux, CPython 3.12, old version in a realm next to the new one in main: each syncs
 in-process with no leaks, and both versions run (compute, raise and catch their own errors,
-pickle) in one interpreter. CI runs the numpy and requests pairs on Linux, macOS and Windows
-(`tests/test_network.py`).
+pickle) in one interpreter. CI runs the numpy, requests, Pillow and pandas pairs on Linux, macOS and
+Windows (`tests/test_network.py`).
 
 | Realm | Main | Realm modules imported by the smoke test |
 | --- | --- | --- |
@@ -211,8 +211,6 @@ pickle) in one interpreter. CI runs the numpy and requests pairs on Linux, macOS
 Two of these change process-wide state on import, which main would see with the old version
 installed too, and get a warning: pyarrow 14 registers an exit callback, and pydantic 1.10's
 Cython modules replace `inspect.isgenerator`.
-
-On macOS and Windows the compiled ones are blocked, because their C code imports by name.
 
 ## Boundaries
 
