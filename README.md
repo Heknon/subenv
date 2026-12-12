@@ -242,10 +242,15 @@ version's members. `realm("legacy").import_module("urllib3")` takes a name inste
 
 A realm's own-named packages (the ones you moved there, like `legacy_sdk`) live outside
 site-packages. `subenv sync` links them into `.venv/subenv/typing`, which `_subenv.pth` puts
-on `sys.path`, so Pyright, Pylance, mypy and Jedi resolve `import legacy_sdk` and complete it.
+on `sys.path`, so Pyright, Pylance, mypy, ty and Jedi resolve `import legacy_sdk` and complete it.
 At run time the finder serves those names first, and with `SUBENV_DISABLE=1` the path is
 dropped. A realm's private copy of a package main also has stays out of it: your code is
 checked against main's version, which is the one it gets.
+
+Sync also writes the project's realm names into the runtime as a `Literal`, so
+`realm("legacy-skd")` is a type error and editors complete the name. A name held in a plain
+`str` needs a `cast`; `subenv_runtime.realms()` lists them all. The tests run Pyright, mypy
+and ty against a synced layout.
 
 Other limits:
 

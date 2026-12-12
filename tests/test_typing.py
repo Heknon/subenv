@@ -43,9 +43,16 @@ reveal_type(portion())
 reveal_type(realm("old-sdk").get(DepError))
 reveal_type(everywhere(DepError))
 try:
-    pass
+    old_sdk.version()
 except everywhere(DepError) as exc:
     reveal_type(exc)
+"""
+
+
+TYPO = """
+from subenv_runtime import realm
+
+realm("old-sdkk")
 """
 
 
@@ -65,7 +72,9 @@ def synced(tmp_path_factory):
     layout.install_runtime()
     layout.write_map([ENTRY])
     layout.write_typing([ENTRY])
+    layout.write_realm_names([ENTRY])
     (root / "main.py").write_text(MAIN)
+    (root / "typo.py").write_text(TYPO)
     return root, python, layout
 
 
@@ -107,6 +116,11 @@ def test_mypy_sees_realm_packages_and_typed_api(synced):
     out = proc.stdout
     assert "error" not in out.replace("0 errors", ""), out
     revealed = [line.split("Revealed type is ", 1)[1] for line in out.splitlines() if "Revealed type is" in line]
+    typo = subprocess.run(
+        [sys.executable, "-m", "mypy", "--python-executable", str(python), "--no-incremental", "typo.py"],
+        capture_output=True, text=True, cwd=root,
+    )
+    assert typo.returncode == 1 and 'incompatible type "Literal[\'old-sdkk\']"; expected "Literal[\'old-sdk\']"' in typo.stdout
     assert [r.replace("builtins.", "") for r in revealed] == [
         '"int"', '"str"', '"type[dep.core.DepError]"', '"tuple[type[dep.core.DepError], ...]"', '"dep.core.DepError"',
     ]
@@ -141,3 +155,21 @@ def test_pyright_sees_realm_packages_and_typed_api(synced):
         'Type of "everywhere(DepError)" is "tuple[type[DepError], ...]"',
         'Type of "exc" is "DepError"',
     ]
+    typo = subprocess.run([*pyright, "--pythonpath", str(python), "--outputjson", "typo.py"],
+                          capture_output=True, text=True, cwd=root)
+    errors = [d["message"] for d in json.loads(typo.stdout)["generalDiagnostics"] if d["severity"] == "error"]
+    assert len(errors) == 1 and "\"Literal['old-sdkk']\" cannot be assigned" in errors[0]
+
+
+def test_ty_sees_realm_packages_and_typed_api(synced):
+    root, python, _ = synced
+    ty = shutil.which("ty")
+    if ty is None:
+        pytest.skip("ty is not installed")
+    proc = subprocess.run([ty, "check", "--python", str(python), "--output-format", "concise", "main.py", "typo.py"],
+                          capture_output=True, text=True, cwd=root)
+    lines = proc.stdout.splitlines()
+    revealed = [line.split("Revealed type: ", 1)[1] for line in lines if "revealed-type" in line]
+    errors = [line for line in lines if "error[" in line]
+    assert revealed == ["`int`", "`str`", "`type[DepError]`", "`tuple[type[DepError], ...]`", "`DepError`"], proc.stdout
+    assert len(errors) == 1 and errors[0].startswith("typo.py") and '`Literal["old-sdkk"]`' in errors[0], proc.stdout

@@ -37,7 +37,7 @@ Issues = "https://github.com/Heknon/subenv/issues"
 subenv = "subenv.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "setuptools>=77", "mypy>=1.10", "pyright>=1.1.380"]  # setuptools: tests build extensions with MSVC on Windows
+dev = ["pytest>=8", "setuptools>=77", "mypy>=1.10", "pyright>=1.1.380", "ty>=0.0.1"]  # setuptools: tests build extensions with MSVC on Windows
 
 [build-system]
 requires = ["setuptools>=77"]

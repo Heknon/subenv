@@ -13,7 +13,10 @@ import re
 import sys
 from importlib.machinery import ModuleSpec, PathFinder
 from types import ModuleType
-from typing import TypeVar, overload
+from typing import TYPE_CHECKING, TypeVar, overload
+
+if TYPE_CHECKING:
+    from ._realm_names import RealmName
 
 T = TypeVar("T")
 
@@ -361,7 +364,8 @@ def get_registry() -> Registry:
 
 
 # --- public API ----------------------------------------------------------------
-def realm(name: str) -> Realm:
+def realm(name: RealmName) -> Realm:
+    """The realm called ``name``; type checkers accept only this project's realm names."""
     reg = get_registry()
     try:
         return reg.by_name[name]

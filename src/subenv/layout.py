@@ -85,6 +85,18 @@ class Layout:
         # finder claims those names first, and _pth drops the path if the runtime is off.
         self.pth_path.write_text(f"{rel}\n{typing}\nimport subenv_runtime._pth\n", encoding="utf-8")
 
+    def write_realm_names(self, entries: list[dict]) -> None:
+        """Make the runtime's RealmName a Literal of these realms, so a misspelled realm() fails type checks."""
+        names = sorted(e["name"] for e in entries)
+        target = self.runtime_dir / "subenv_runtime" / "_realm_names.py"
+        body = f"Literal[{', '.join(json.dumps(n) for n in names)}]" if names else "str"
+        target.write_text(
+            '"""Written by subenv sync: the realms of this project."""\n\n'
+            "from typing import Literal\n\n"
+            f"RealmName = {body}\n",
+            encoding="utf-8",
+        )
+
     def write_typing(self, entries: list[dict]) -> None:
         """Link each realm's own-named packages into typing/, where type checkers find them.
 
