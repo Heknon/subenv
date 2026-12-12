@@ -110,6 +110,10 @@ RULES: list[tuple[str, str, str]] = [
      r"|SetPath|SetProgramName|SetPythonHome|SetStandardStreamEncoding|PreInitialize"
      r"|PreInitializeFromArgs|PreInitializeFromBytesArgs)", BLOCK, _EMBED),
     (r"PyConfig_(Get|GetInt|Names)", SHARED, "reads the interpreter's configuration"),
+    (r"(PyConfig|PyPreConfig)_(InitPythonConfig|InitIsolatedConfig|Clear|SetString|SetBytesString|SetArgv"
+     r"|SetBytesArgv|SetWideStringList|Read)|PyStatus_\w+|PyWideStringList_(Append|Insert)|PyInitConfig_\w+",
+     ISOLATED, "fills or frees a configuration struct the caller owns; only Py_InitializeFromConfig applies one, "
+     "and that is blocked"),
     (r"_?(PyConfig|PyPreConfig|PyStatus|PyWideStringList|PyInitConfig|PyInterpreterConfig|PyPathConfig"
      r"|PyArgv|PyRuntime|PyRuntimeState)(_\w+)?", BLOCK, _EMBED),
     (r"_Py_(InitializeMain|PreInitializeFromConfig|PreInitializeFromPyArgv|NewInterpreter|InitCleanup"

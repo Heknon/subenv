@@ -68,6 +68,10 @@ def test_windows_exports_are_classified(symbol):
     ("PyThreadState_GetDict", capi.HOOKED),
     ("PyOS_setsig", capi.WARN),
     ("Py_Initialize", capi.BLOCK),
+    ("Py_InitializeFromConfig", capi.BLOCK),    # applying a configuration stays blocked
+    ("PyConfig_InitPythonConfig", capi.ISOLATED),  # filling one the caller owns does not
+    ("PyConfig_Clear", capi.ISOLATED),
+    ("_PyConfig_InitCompatConfig", capi.BLOCK),
     ("NotPython", capi.UNKNOWN),
 ])
 def test_fails_closed(symbol, kind):

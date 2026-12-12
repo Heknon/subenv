@@ -222,3 +222,17 @@ def test_library_names(filename, native):
     from subenv import binary
 
     assert binary.is_library_name(filename) is native
+
+
+@pytest.mark.parametrize(("name", "hashed"), [
+    ("libXau-154567c4.so.6.0.0", True),                                       # auditwheel
+    ("libscipy_openblas64_-13e2df515630b4a41f92893938845698.dll", True),     # delvewheel
+    ("libcore.so.1", False), ("libfoo-1.2.so", False), ("libjpeg-deadbeefcafe.so", False),
+])
+def test_wheel_repair_hashed_names(name, hashed, tmp_path):
+    from subenv.checks.native import _same_library
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"one")
+    b.write_bytes(b"two, patched differently")
+    assert _same_library(name, a, b) is hashed

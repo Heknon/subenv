@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 from . import Finding, register_check
@@ -19,6 +20,15 @@ def _libraries(dist):
         if rel.startswith("..") or not binary.is_library_name(name):
             continue
         yield site / rel
+
+
+# auditwheel (8 hex digits) and delvewheel (32) name a bundled library after the hash of the
+# original file: one name, one upstream library, even after each wheel's copy was patched.
+_HASHED = re.compile(r"-[0-9a-f]{8}(?:[0-9a-f]{24})?(?=\.(?:so|dylib|dll)\b)", re.IGNORECASE)
+
+
+def _same_library(name: str, a: Path, b: Path) -> bool:
+    return bool(_HASHED.search(name)) or _fingerprint(a) == _fingerprint(b)
 
 
 def _fingerprint(path: Path) -> tuple[int, str]:
@@ -63,8 +73,8 @@ class SharedLibraryCheck:
     The loader keeps one library per name in a process (Linux by soname, Windows by DLL file
     name, macOS by install name), so whichever copy loads second gets the first one's
     library: e.g. two torch versions with CUDA libraries from different nvidia-* wheels.
-    Libraries that wheel repair (auditwheel, delocate, delvewheel) renamed with a hash
-    never clash.
+    Libraries that wheel repair (auditwheel, delvewheel) renamed with a hash never clash:
+    different hashes are different names, and one hashed name is one original file.
     """
 
     name = "shared-library"
@@ -80,7 +90,7 @@ class SharedLibraryCheck:
         out = []
         for soname in sorted(needed & realm_libs.keys() & main_libs.keys()):
             (rdist, rpath), (mdist, mpath) = realm_libs[soname], main_libs[soname]
-            if _fingerprint(rpath) != _fingerprint(mpath):
+            if not _same_library(soname, rpath, mpath):
                 out.append(Finding(
                     self.name, "blocker",
                     f"the realm's {rdist} and main's {mdist} ship different {soname}; the loader "
