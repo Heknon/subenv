@@ -14,6 +14,7 @@
 #endif
 #include <Python.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "_guard.h"
 
@@ -131,6 +132,30 @@ static PyObject *w_get_module(PyObject *name) {
     PyObject *r = PyObject_CallFunction(resolve_get, "OO", name, caller);
     Py_DECREF(caller);
     if (r == Py_None) {  /* not imported: NULL without an exception, as CPython does */
+        Py_DECREF(r);
+        return NULL;
+    }
+    return r;
+}
+
+/* _PyImport_GetModuleId(_Py_Identifier *): the identifier's first field is its C string in
+ * every supported version. A new reference, or NULL without an exception when not imported. */
+static PyObject *w_get_module_id(void *identifier) {
+    void *address = RETURN_ADDRESS();
+    if (!resolve_get) return not_configured();
+    const char *string = identifier ? *(const char *const *)identifier : NULL;
+    if (!string) return NULL;
+    PyObject *name = PyUnicode_FromString(string);
+    if (!name) return NULL;
+    PyObject *caller = caller_path(address);
+    if (!caller) {
+        Py_DECREF(name);
+        return NULL;
+    }
+    PyObject *r = PyObject_CallFunction(resolve_get, "OO", name, caller);
+    Py_DECREF(caller);
+    Py_DECREF(name);
+    if (r == Py_None) {
         Py_DECREF(r);
         return NULL;
     }
@@ -678,6 +703,112 @@ fail:
 }
 #endif /* _WIN32 */
 
+/* --- Run-time lookups ---------------------------------------------------------------
+ * A realm object can skip its import table and ask for a function by name: dlsym (and
+ * glibc's dlvsym) or GetProcAddress. Those are patched in realm objects too, and when the
+ * answer is the real function behind one of the wrappers above (or a guard wrapper while the
+ * guard is on), the wrapper is handed out instead. The table is plain C, set from
+ * set_lookups(): lookups run without the GIL, in any thread. */
+#define MAX_LOOKUPS 256
+static struct { char name[64]; void *wrapper; void *real[3]; } lookups[MAX_LOOKUPS];
+static int lookup_count = 0;
+
+#ifdef _WIN32
+static void canonical(const char *name, void *out[3]) {
+    /* Where each name really lives: CPython's DLL, the C runtime, kernel32 and kernelbase. */
+    static const wchar_t *modules[] = {L"ucrtbase.dll", L"kernel32.dll", L"kernelbase.dll"};
+    int n = 0;
+    void *p = real(name);
+    if (p) out[n++] = p;
+    for (int i = 0; i < 3 && n < 3; i++) {
+        HMODULE m = GetModuleHandleW(modules[i]);
+        p = m ? (void *)GetProcAddress(m, name) : NULL;
+        if (p && (n == 0 || out[n - 1] != p)) out[n++] = p;
+    }
+}
+#else
+static void canonical(const char *name, void *out[3]) { out[0] = dlsym(RTLD_DEFAULT, name); }
+#endif
+
+static void *swap(const char *name, void *found) {
+    if (!found || !name) return found;
+    for (int i = 0; i < lookup_count; i++) {
+        if (strcmp(lookups[i].name, name) != 0) continue;
+        for (int j = 0; j < 3; j++)
+            if (lookups[i].real[j] == found) return lookups[i].wrapper;
+        return found;  /* another library's function of the same name */
+    }
+    return found;
+}
+
+#ifdef _WIN32
+static FARPROC WINAPI w_get_proc_address(HMODULE module, LPCSTR name) {
+    FARPROC found = GetProcAddress(module, name);
+    if ((uintptr_t)name >> 16 == 0) return found;  /* by ordinal: no name to match */
+    return (FARPROC)swap(name, (void *)found);
+}
+#else
+static void *w_dlsym(void *handle, const char *name) {
+    /* Not caller-sensitive here except for RTLD_NEXT, which then counts from this helper:
+     * the same answer for anything defined once in the global scope. */
+    return swap(name, dlsym(handle, name));
+}
+#ifdef __linux__
+static void *w_dlvsym(void *handle, const char *name, const char *version) {
+    return swap(name, dlvsym(handle, name, version));
+}
+#endif
+#endif
+
+/* set_lookups({symbol: wrapper address}): the wrappers dlsym and GetProcAddress hand out. */
+static PyObject *set_lookups(PyObject *self, PyObject *args) {
+    PyObject *table, *key, *value;
+    Py_ssize_t pos = 0;
+    if (!PyArg_ParseTuple(args, "O!", &PyDict_Type, &table)) return NULL;
+    int n = 0;
+    lookup_count = 0;  /* called before any realm object is patched; never while lookups run */
+    while (PyDict_Next(table, &pos, &key, &value)) {
+        const char *name = PyUnicode_AsUTF8AndSize(key, NULL);
+        if (!name) return NULL;
+        void *wrapper = PyLong_AsVoidPtr(value);
+        if (PyErr_Occurred()) return NULL;
+        if (strlen(name) >= sizeof lookups[0].name || n >= MAX_LOOKUPS) continue;
+        snprintf(lookups[n].name, sizeof lookups[n].name, "%s", name);
+        lookups[n].wrapper = wrapper;
+        lookups[n].real[0] = lookups[n].real[1] = lookups[n].real[2] = NULL;
+        canonical(name, lookups[n].real);
+        n++;
+    }
+    lookup_count = n;
+    Py_RETURN_NONE;
+}
+
+/* lookup_wrappers() -> {"dlsym"/"dlvsym"/"GetProcAddress": address of its wrapper} */
+static PyObject *lookup_wrappers(PyObject *self, PyObject *noargs) {
+    PyObject *out = PyDict_New();
+    if (!out) return NULL;
+    struct { const char *symbol; void *wrapper; } table[] = {
+#ifdef _WIN32
+        {"GetProcAddress", (void *)w_get_proc_address},
+#else
+        {"dlsym", (void *)w_dlsym},
+#ifdef __linux__
+        {"dlvsym", (void *)w_dlvsym},
+#endif
+#endif
+    };
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        PyObject *address = PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)table[i].wrapper);
+        if (!address || PyDict_SetItemString(out, table[i].symbol, address) < 0) {
+            Py_XDECREF(address);
+            Py_DECREF(out);
+            return NULL;
+        }
+        Py_DECREF(address);
+    }
+    return out;
+}
+
 static PyObject *configure(PyObject *self, PyObject *args) {
     PyObject *fns[6];
     if (!PyArg_ParseTuple(args, "OOOOOO", &fns[0], &fns[1], &fns[2], &fns[3], &fns[4], &fns[5])) return NULL;
@@ -699,6 +830,7 @@ static PyObject *wrappers(PyObject *self, PyObject *noargs) {
         {"PyImport_ImportModule", (void *)w_import_module, 1},
         {"PyImport_ImportModuleNoBlock", (void *)w_import_module_no_block, 1},
         {"PyImport_GetModule", (void *)w_get_module, 1},
+        {"_PyImport_GetModuleId", (void *)w_get_module_id, 1},
         {"PyCapsule_Import", (void *)w_capsule_import, 1},
         {"PyImport_ImportModuleAttr", (void *)w_import_module_attr, 1},
         {"PyImport_ImportModuleAttrString", (void *)w_import_module_attr_string, 1},
@@ -735,6 +867,8 @@ static PyObject *wrappers(PyObject *self, PyObject *noargs) {
 static PyMethodDef methods[] = {
     {"configure", configure, METH_VARARGS, "configure(level, leaf, get, attr, realm, name): set the Python resolvers"},
     {"wrappers", wrappers, METH_NOARGS, "{symbol: address of its wrapper} for the symbols this interpreter has"},
+    {"lookup_wrappers", lookup_wrappers, METH_NOARGS, "{dlsym/dlvsym/GetProcAddress: address of its wrapper}"},
+    {"set_lookups", set_lookups, METH_VARARGS, "set_lookups({symbol: wrapper}): what run-time lookups hand out"},
 #if defined(__APPLE__) || defined(_WIN32)
     {"images", images, METH_NOARGS, "[(load address, path)] of the loaded images"},
     {"patch", patch, METH_VARARGS, "patch(load address, {symbol: address}) -> [(slot, symbol)] rewritten"},

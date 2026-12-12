@@ -109,8 +109,8 @@ Python. subenv detects these at sync time:
 
 | Works in-process | Detected and blocked |
 | --- | --- |
-| Pure-Python packages, renamed or not | Main and the realm shipping different files under one shared-library name (CUDA from `nvidia-*` wheels): the loader keeps one per name (soname on Linux, install name on macOS, DLL name on Windows) |
-| Compiled packages main does not have (they keep their names) | Renamed packages that load native code with `RTLD_GLOBAL` |
+| Pure-Python packages, renamed or not | Main and the realm shipping different files under one shared-library name (CUDA from `nvidia-*` wheels): the loader keeps one per name (soname on Linux, install name on macOS for references not relative to the caller, DLL name on Windows) |
+| Compiled packages main does not have (they keep their names) | A copy of a renamed package that loads its libraries with `RTLD_GLOBAL` while the other copy imports their symbols through the global scope (Linux, and flat-namespace imports on macOS) |
 | Renamed compiled packages, including ones that import themselves by name from C (Cython, pybind11, numpy, mypyc) | The same C-level imports with the hooks off or the helper unbuilt: they reach main's copy |
 | Namespace packages split between main and a realm | Packages that patch the standard library both copies share (gevent, eventlet), and anything listed in `singletons` |
 
@@ -131,7 +131,10 @@ shims cover. For compiled code they are the C API, and `subenv/capi.py` classifi
 
 At sync the `c-api` check reads which of these symbols each realm extension imports. A
 blocked symbol, a symbol the table doesn't know, or a hooked symbol without the hooks makes
-the realm fail with the file and the reason. A gap in subenv shows up as a refusal at sync,
+the realm fail with the file and the reason. The same holds for these functions called
+through `ctypes.pythonapi`, and for realm code that looks a hooked function up at run time:
+`dlsym` and `dlvsym` (Linux, macOS) and `GetProcAddress` (Windows) hand realm code the
+hook instead of CPython's function. A gap in subenv shows up as a refusal at sync,
 not as a crash later. Families are trusted as a whole only when no member reaches a registry
 by name (`PyLong_*`), so a function a later CPython adds to a risky family (`PyImport_*`,
 `PySys_*`) is unknown until someone classifies it. The tests check that every exported symbol
@@ -141,7 +144,8 @@ the C helper has wrappers for.
 Checks run in two stages. **Plan** checks look at names and versions. **Installed** checks
 read the installed files and run a smoke test: a throwaway interpreter imports main's copies
 of the renamed packages, then every module of the realm, and reports realm code bound to
-main's copy, modules registered under main's names, and realm packages that fail to import.
+main's copy, modules registered under main's names, and realm packages that fail to import
+(blocked only if they import without main's copies loaded).
 A blocked realm makes `subenv sync` fail with the reasons. `isolation = "in-process"` forces
 it anyway and keeps the findings in the report.
 

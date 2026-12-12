@@ -185,7 +185,7 @@ def test_rtld_global_and_singletons(tmp_path):
     plan = SimpleNamespace(qualified={"torchish", "gevent"}, staged=staged)
     ctx = SimpleNamespace(plan=plan, project=SimpleNamespace(tool={"singletons": ["TorchIsh"]}))
     staged["gevent"] = InstalledDist("gevent", "1", tmp_path / "g.dist-info", files=[])
-    assert [f.check for f in GlobalSymbolsCheck().run(ctx)] == ["rtld-global"]
+    assert GlobalSymbolsCheck().run(ctx) == []  # no native code for either copy to bind
     messages = [f.message for f in SingletonCheck().run(ctx)]
     assert any("gevent: it patches the standard library" in m for m in messages)
     assert any("torchish is listed in [tool.subenv] singletons" in m for m in messages)
@@ -236,3 +236,105 @@ def test_wheel_repair_hashed_names(name, hashed, tmp_path):
     a.write_bytes(b"one")
     b.write_bytes(b"two, patched differently")
     assert _same_library(name, a, b) is hashed
+
+
+@pytest.mark.parametrize(("fmt", "name", "key"), [
+    ("elf", "libcore.so.1", "libcore.so.1"),
+    ("pe", "C:/x/LIBCORE.DLL", "libcore.dll"),
+    ("macho", "@rpath/libomp.dylib", "@rpath/libomp.dylib"),                # dyld reuses any image with this id
+    ("macho", "@loader_path/.dylibs/libtiff.6.dylib", None),                # delocate: inside the caller's package
+    ("macho", "@executable_path/../lib/libx.dylib", None),
+    ("macho", "/usr/lib/libSystem.B.dylib", "/usr/lib/libSystem.B.dylib"),
+])
+def test_loader_library_keys(fmt, name, key):
+    from subenv.binary import Binary
+    from subenv.checks.native import _key
+
+    assert _key(Binary(fmt), name) == key
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cc"), reason="builds ELF files")
+def test_rtld_global_overlap(tmp_path):
+    from types import SimpleNamespace
+
+    from subenv.checks.native import GlobalSymbolsCheck
+    from subenv.names import InstalledDist
+
+    def copy(site: Path, loader: str, body: str):
+        write_tree(site, {"glob/__init__.py": loader})
+        src = site / "core.c"
+        src.write_text(body)
+        subprocess.check_call(["cc", "-shared", "-fPIC", str(src), "-o", str(site / "glob/_core.so")])
+        return InstalledDist("glob", "1", site / "glob.dist-info", files=["glob/__init__.py", "glob/_core.so"])
+
+    uses = "import ctypes, os\nctypes.CDLL(os.path.join(os.path.dirname(__file__), '_core.so'), mode=ctypes.RTLD_GLOBAL)\n"
+    realm = copy(tmp_path / "realm", uses, "int glob_core(void){return 1;} int PyInit__core(void){return 0;}")
+    main = copy(tmp_path / "main", "# RTLD_GLOBAL in a comment\nX = 'RTLD_GLOBAL'\n",
+                "int glob_core(void); int glob_ext(void){return glob_core();}")
+    plan = SimpleNamespace(qualified={"glob"}, staged={"glob": realm})
+    findings = GlobalSymbolsCheck().run(SimpleNamespace(plan=plan, main_installed={"glob": main}))
+    assert len(findings) == 1 and "the realm's glob loads native code with RTLD_GLOBAL" in findings[0].message
+    assert "(glob_core)" in findings[0].message  # PyInit__core is Python's name space, never counted
+
+    swapped = SimpleNamespace(qualified={"glob"}, staged={"glob": main})
+    findings = GlobalSymbolsCheck().run(SimpleNamespace(plan=swapped, main_installed={"glob": realm}))
+    assert len(findings) == 1 and findings[0].message.startswith("main's glob")
+
+    apart = copy(tmp_path / "apart", "", "int other_ext(void){return 2;}")  # imports nothing of the global copy
+    assert GlobalSymbolsCheck().run(SimpleNamespace(plan=plan, main_installed={"glob": apart})) == []
+
+
+def test_smoke_tells_own_failures_from_clashes(monkeypatch):
+    from types import SimpleNamespace
+
+    from subenv.checks.smoke import SmokeCheck
+
+    def report(errors):
+        return {"leaks": [], "plain_loaded": [], "errors": errors, "imported": 3}
+
+    root = "_subenv.r.lib"
+    with_main = report([{"module": root, "error": "ImportError: x"}, {"module": "_subenv.r.cli", "error": "ImportError: y"}])
+    calls = []
+
+    def fake(self, ctx, preload):
+        calls.append(preload)
+        return with_main if preload else report(alone)
+
+    monkeypatch.setattr(SmokeCheck, "_report", fake)
+    plan = SimpleNamespace(spec=SimpleNamespace(name="r", key="r"), owner_prefixes=set(), qualified_prefixes={"lib", "cli"})
+    ctx = SimpleNamespace(plan=plan, main_installed={"lib": SimpleNamespace(prefixes={"lib", "cli"})},
+                          project=SimpleNamespace(tool={}))
+
+    alone = [{"module": "_subenv.r.cli", "error": "ImportError: y"}]
+    levels = {f.message.split(":")[0]: f.level for f in SmokeCheck().run(ctx)}
+    assert calls == [["cli", "lib"], []]
+    assert levels["realm packages fail to import next to main"] == "blocker"
+    assert levels["realm packages fail to import even without main's copies loaded (a missing dependency or an unsupported platform)"] == "warning"
+
+    alone = [{"module": root, "error": "ImportError: x"}, {"module": "_subenv.r.cli", "error": "ImportError: y"}]
+    assert all(f.level != "blocker" for f in SmokeCheck().run(ctx))
+
+
+def test_c_api_through_ctypes(tmp_path):
+    from types import SimpleNamespace
+
+    from subenv.checks.native import CApiCheck
+    from subenv.names import InstalledDist
+
+    write_tree(tmp_path, {"cty/__init__.py": (
+        "import ctypes\n"
+        "imp = ctypes.pythonapi.PyImport_ImportModule\n"
+        "cap = getattr(ctypes.pythonapi, 'PyCapsule_Import')\n"
+        "lib = ctypes.PyDLL(None)  # ctypes.pythonapi.Py_Finalize in a comment\n"
+        "n = ctypes.pythonapi.PyLong_FromLong\n"
+    ), "plain/__init__.py": "x = obj.PyImport_ImportModule\n"})
+    staged = {
+        "cty": InstalledDist("cty", "1", tmp_path / "cty.dist-info", files=["cty/__init__.py"]),
+        "plain": InstalledDist("plain", "1", tmp_path / "plain.dist-info", files=["plain/__init__.py"]),
+    }
+    ctx = SimpleNamespace(plan=SimpleNamespace(private=["cty", "plain"], staged=staged))
+    blockers = [f.message for f in CApiCheck().run(ctx) if f.level == "blocker"]
+    assert len(blockers) == 2, blockers
+    assert any("calls PyImport_ImportModule through ctypes (cty/__init__.py:2)" in m for m in blockers)
+    assert any("calls PyCapsule_Import through ctypes (cty/__init__.py:3)" in m for m in blockers)
+    assert not any("Py_Finalize" in m or "PyLong_FromLong" in m or "plain" in m for m in blockers)

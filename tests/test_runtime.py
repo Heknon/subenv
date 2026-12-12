@@ -264,6 +264,11 @@ def test_owner_namespace_parent_missing_in_main(tmp_path):
 NATIVE = """
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 static int counter = 0;
 static PyObject *bump(PyObject *self, PyObject *args) {{ counter++; return PyLong_FromLong(counter * {mult}); }}
 static PyObject *version_of(PyObject *m) {{
@@ -325,6 +330,20 @@ static PyObject *get_dep(PyObject *self, PyObject *args) {{
     if (!m && !PyErr_Occurred()) Py_RETURN_NONE;
     return version_of(m);
 }}
+typedef PyObject *(*import_fn)(const char *);
+static PyObject *lookup_dep(PyObject *self, PyObject *args) {{
+    /* the import table skipped: the function fetched by name at run time */
+#ifdef _WIN32
+    HMODULE py = NULL;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR)(void *)&PyLong_FromLong, &py);
+    import_fn f = (import_fn)(void *)GetProcAddress(py, "PyImport_ImportModule");
+#else
+    import_fn f = (import_fn)dlsym(RTLD_DEFAULT, "PyImport_ImportModule");
+#endif
+    if (!f) return PyErr_Format(PyExc_RuntimeError, "PyImport_ImportModule not found");
+    return version_of(f("dep"));
+}}
 static PyTypeObject Thing = {{
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "dep._speed.Thing",
@@ -341,6 +360,7 @@ static PyMethodDef methods[] = {{
     {{"interp_cache", interp_cache, METH_NOARGS, NULL}},
     {{"add_module", add_module, METH_NOARGS, NULL}},
     {{"exec_code", exec_code, METH_O, NULL}},
+    {{"lookup_dep", lookup_dep, METH_NOARGS, NULL}},
     {{NULL, NULL, 0, NULL}}
 }};
 static struct PyModuleDef def = {{PyModuleDef_HEAD_INIT, "_speed", NULL, -1, methods}};
@@ -383,6 +403,7 @@ def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
         print(realm_speed.add_module(), main_speed.add_module(), "dep.added" in sys.modules)
         code = compile("X = 1", "<execd>", "exec")
         print(realm_speed.exec_code(code), "dep.execd" in sys.modules)
+        print(realm_speed.lookup_dep(), main_speed.lookup_dep())
         """,
         map_path=map_path, main_site=main, env={} if hooks else {"SUBENV_NO_C_HOOKS": "1"},
     )
@@ -395,6 +416,7 @@ def test_self_contained_native_extensions_coexist(env, tmp_path, hooks):
     assert lines[5] == ("2 1 2" if hooks else "2 2 2")  # per-realm interpreter dict
     assert lines[6] == ("_subenv.old_sdk.dep.added dep.added True" if hooks else "dep.added dep.added True")
     assert lines[7] == ("_subenv.old_sdk.dep.execd False" if hooks else "dep.execd True")
+    assert lines[8] == ("1 2" if hooks else "2 2")  # dlsym / GetProcAddress hand out the wrapper
 
 
 @needs_cc
@@ -514,7 +536,26 @@ static PyObject *touch(PyObject *self, PyObject *value) {
     srand(7);
     return Py_BuildValue("(iiis)", env, env_errno, sig, getenv("SUBENV_GUARD_TEST"));
 }
-static PyMethodDef methods[] = {{"touch", touch, METH_O, NULL}, {NULL, NULL, 0, NULL}};
+#ifdef _WIN32
+#include <windows.h>
+typedef int (*env_setter)(const char *, const char *);
+#else
+#include <dlfcn.h>
+typedef int (*env_setter)(const char *, const char *, int);
+#endif
+static PyObject *touch_by_lookup(PyObject *self, PyObject *value) {
+    /* the same change, through a function fetched by name at run time */
+#ifdef _WIN32
+    env_setter f = (env_setter)(void *)GetProcAddress(GetModuleHandleW(L"ucrtbase.dll"), "_putenv_s");
+    int rc = f ? (f("SUBENV_GUARD_LOOKUP", PyUnicode_AsUTF8(value)) ? -1 : 0) : -2;
+#else
+    env_setter f = (env_setter)dlsym(RTLD_DEFAULT, "setenv");
+    int rc = f ? f("SUBENV_GUARD_LOOKUP", PyUnicode_AsUTF8(value), 1) : -2;
+#endif
+    return PyLong_FromLong(rc);
+}
+static PyMethodDef methods[] = {{"touch", touch, METH_O, NULL}, {"touch_by_lookup", touch_by_lookup, METH_O, NULL},
+                                {NULL, NULL, 0, NULL}};
 static struct PyModuleDef def = {PyModuleDef_HEAD_INIT, "_proc", NULL, -1, methods};
 PyMODINIT_FUNC PyInit__proc(void) { return PyModule_Create(&def); }
 """
@@ -532,6 +573,7 @@ GUARD_SCRIPT = """
     except PermissionError as e:
         print("refused", e)
     print(sorted((e["layer"], e["function"], e["category"]) for e in subenv_runtime.process_events()))
+    print(main_proc.touch_by_lookup("main"), realm_proc.touch_by_lookup("realm"), os.environ.get("SUBENV_GUARD_LOOKUP"))
 """
 
 
@@ -560,6 +602,8 @@ def test_guard_attributes_and_refuses_process_wide_calls(env, tmp_path, mode):
     if mode == "off":
         assert lines[1:3] == ["(0, 0, 0, 'realm')", "allowed"] and events == []
         return
+    # dlsym / GetProcAddress hand realm code the guard's wrapper, not the C function
+    assert lines[4] == ("0 -1 None" if mode == "deny" else "0 0 None")
     if mode == "deny":
         assert lines[1] == f"(-1, {errno.EPERM}, 1, 'main')"
         assert lines[2].startswith("refused subenv: realm 'old-sdk' may not call signal.signal()")
