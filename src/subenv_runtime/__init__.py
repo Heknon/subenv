@@ -6,6 +6,8 @@ Public API::
 
     import subenv_runtime
     subenv_runtime.realm("legacy-sdk").import_module("urllib3")  # the realm's copy
+    subenv_runtime.realm("legacy-sdk").get(HTTPError)             # the realm's copy of main's HTTPError
+    subenv_runtime.everywhere(HTTPError)                          # every copy, for except and isinstance
     subenv_runtime.current_realm()                                # realm of the caller, or None
     subenv_runtime.process_events()   # process-wide calls realms made (SUBENV_GUARD=log|warn|deny)
 """
@@ -16,6 +18,7 @@ from ._registry import (
     Realm,
     RealmError,
     current_realm,
+    everywhere,
     realm,
     realms,
     refresh_builtins,
@@ -23,4 +26,4 @@ from ._registry import (
 
 from ._guard import events as process_events
 
-__all__ = ["Realm", "RealmError", "current_realm", "process_events", "realm", "realms", "refresh_builtins"]
+__all__ = ["Realm", "RealmError", "current_realm", "everywhere", "process_events", "realm", "realms", "refresh_builtins"]

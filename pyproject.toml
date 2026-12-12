@@ -37,7 +37,7 @@ Issues = "https://github.com/Heknon/subenv/issues"
 subenv = "subenv.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "setuptools>=77"]  # setuptools: tests build extensions with MSVC on Windows
+dev = ["pytest>=8", "setuptools>=77", "mypy>=1.10", "pyright>=1.1.380", "ty>=0.0.1"]  # setuptools: tests build extensions with MSVC on Windows
 
 [build-system]
 requires = ["setuptools>=77"]
@@ -49,6 +49,10 @@ include = ["subenv", "subenv.*", "subenv_runtime"]
 
 [tool.setuptools.dynamic]
 version = { attr = "subenv.__version__" }
+
+[tool.setuptools.package-data]
+subenv = ["py.typed"]
+subenv_runtime = ["py.typed"]
 
 [tool.setuptools.exclude-package-data]
 subenv_runtime = ["*.c", "*.h"]

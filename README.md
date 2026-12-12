@@ -193,8 +193,8 @@ if main installed it, so this is reported rather than refused. subenv finds it t
 
 Tried on Linux, CPython 3.12, old version in a realm next to the new one in main: each syncs
 in-process with no leaks, and both versions run (compute, raise and catch their own errors,
-pickle) in one interpreter. CI runs the numpy and requests pairs on Linux, macOS and Windows
-(`tests/test_network.py`).
+pickle) in one interpreter. CI runs the numpy, requests, Pillow and pandas pairs on Linux, macOS and
+Windows (`tests/test_network.py`).
 
 | Realm | Main | Realm modules imported by the smoke test |
 | --- | --- | --- |
@@ -212,20 +212,45 @@ Two of these change process-wide state on import, which main would see with the 
 installed too, and get a warning: pyarrow 14 registers an exit callback, and pydantic 1.10's
 Cython modules replace `inspect.isgenerator`.
 
-On macOS and Windows the compiled ones are blocked, because their C code imports by name.
-
 ## Boundaries
 
 A realm's renamed classes are different classes from main's. A realm object works in main
 by duck typing, but `isinstance` and `except` against main's class don't match it, so
 `except urllib3.exceptions.HTTPError` in app code does not catch the realm's urllib3
-errors. subenv warns when the project uses a package a realm renames. To name a realm's
-copy explicitly:
+errors. subenv warns when the project uses a package a realm renames. To reach the realm's
+copies, pass main's object:
 
 ```python
-import subenv_runtime
-realm_urllib3 = subenv_runtime.realm("legacy").import_module("urllib3")
+from urllib3.exceptions import HTTPError
+from subenv_runtime import everywhere, realm
+
+LegacyHTTPError = realm("legacy").get(HTTPError)   # the realm's class (a module works too)
+
+try:
+    ...
+except everywhere(HTTPError):                       # main's copy and every realm's
+    ...
 ```
+
+`get` follows the object's module and qualified name, so it works for modules and for
+classes and functions defined at module level. It returns main's object when the realm
+shares the package, and raises `RealmError` when the realm's version lacks it. Both are
+typed (`get(HTTPError)` is `type[HTTPError]`), so editors complete them, with main's
+version's members. `realm("legacy").import_module("urllib3")` takes a name instead.
+
+### Editors and type checkers
+
+A realm's own-named packages (the ones you moved there, like `legacy_sdk`) live outside
+site-packages. `subenv sync` links them into `.venv/subenv/typing`, which `_subenv.pth` puts
+on `sys.path`, so Pyright, Pylance, mypy, ty and Jedi resolve `import legacy_sdk` and complete it.
+At run time the finder serves those names first, and with `SUBENV_DISABLE=1` the path is
+dropped. A realm's private copy of a package main also has stays out of it: your code is
+checked against main's version, which is the one it gets.
+
+Sync also writes the project's realm names into the runtime as a `Literal`, so
+`realm("legacy-skd")` is a type error and editors complete the name. A name held in a plain
+`str` needs a `cast`; `subenv_runtime.realms()` lists them all. The tests run Pyright, mypy
+and ty against a synced layout.
 
 Other limits:
 
