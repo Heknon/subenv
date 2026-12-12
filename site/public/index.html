@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>subenv — Per-package dependency realms for uv</title>
-<meta name="description" content="Run two incompatible versions of a Python package in one process. subenv isolates conflicting dependencies into realms on top of uv—pure Python and compiled C/Rust extensions alike.">
-<meta property="og:title" content="subenv — Per-package dependency realms for uv">
+<title>subenv: per-package dependency realms for uv</title>
+<meta name="description" content="Run two incompatible versions of a Python package in one process. subenv isolates conflicting dependencies into realms on top of uv, for both pure Python and compiled C/Rust extensions.">
+<meta property="og:title" content="subenv: per-package dependency realms for uv">
 <meta property="og:description" content="Run two incompatible versions of a Python package in the same process. Built on uv, plain imports, fails closed at sync.">
 <meta name="theme-color" content="#009e5c">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect x='1' y='1' width='24' height='24' rx='7' fill='white' stroke='%230b0d11' stroke-width='2'/%3E%3Crect x='8' y='8' width='13' height='13' rx='4' fill='%23009e5c'/%3E%3C/svg%3E">
@@ -220,17 +220,6 @@ section {
   border-bottom: 1px solid var(--line);
 }
 section:last-of-type { border-bottom: 0; }
-
-.eyebrow {
-  display: inline-block;
-  font-family: "JetBrains Mono", monospace;
-  font-size: 12.5px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--green-ink);
-  margin-bottom: 10px;
-}
 
 .lead {
   color: var(--soft);
@@ -778,14 +767,12 @@ td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space:
 /* Callout */
 .callout {
   border: 1px solid var(--line);
-  border-left: 3px solid var(--green);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
   padding: 16px 18px;
   margin: 18px 0;
   font-size: 14.5px;
 }
-.callout.warn { border-left-color: var(--amber); background: color-mix(in srgb, var(--amber-tint) 55%, var(--surface)); }
 .callout strong { display: block; margin-bottom: 4px; color: var(--ink); }
 
 .note { font-size: 14px; color: var(--soft); margin-top: 10px; }
@@ -936,7 +923,7 @@ footer a:hover { color: var(--ink); }
       </a>
       <a href="https://pypi.org/project/subenv/">PyPI</a>
     </div>
-    <div class="meta-note">v0.2.1 (alpha) · Python 3.11–3.14<br>Linux, macOS &amp; Windows</div>
+    <div class="meta-note">v0.3.0 (alpha) · Python 3.11–3.14<br>Linux, macOS &amp; Windows</div>
   </div>
 </aside>
 
@@ -944,26 +931,12 @@ footer a:hover { color: var(--ink); }
 <!-- ==================== 1. HERO ==================== -->
 <section id="introduction" class="hero">
   <div>
-    <div class="hero-kicker">Per-package dependency realms for uv</div>
+    <div class="hero-kicker">Dependency realms for uv</div>
     <h1>Two versions of one package, one Python process.</h1>
-    <p class="lead">When a dependency pins an old version of a library you have already upgraded, <strong>subenv</strong> installs it into its own <em>realm</em>—giving it private copies of only what it disagrees on. Your project stays on <code>uv</code>, and your code keeps writing plain <code>import</code> statements.</p>
+    <p class="lead">When a dependency pins an old version of a library you have already upgraded, subenv installs it into its own realm with private copies of only what disagrees. Your project stays on <code>uv</code>, and your code keeps writing plain <code>import</code> statements.</p>
     <div class="btns">
-      <a class="btn primary" href="#quick-start">Try it in 60 seconds</a>
+      <a class="btn primary" href="#quick-start">Quick start</a>
       <a class="btn" href="#mental-model">How realms work</a>
-    </div>
-    <div class="hero-facts">
-      <span>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>
-        Plain imports, zero code rewrites
-      </span>
-      <span>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>
-        Works with C, Cython &amp; Rust extensions
-      </span>
-      <span>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>
-        Linux, macOS &amp; Windows
-      </span>
     </div>
   </div>
 
@@ -1009,9 +982,8 @@ footer a:hover { color: var(--ink); }
 
 <!-- ==================== 2. THE PROBLEM ==================== -->
 <section id="the-problem">
-  <span class="eyebrow">Why subenv</span>
-  <h2>Stop letting one stubborn dependency hold back your stack.</h2>
-  <p class="lead">Python's standard virtual environment has a strict rule: <strong>one version of each package per interpreter</strong>. The moment a single SDK pins an older major version, the whole project stalls.</p>
+  <h2>One pinned dependency can block an entire upgrade.</h2>
+  <p class="lead">A normal Python virtual environment allows one version of each package per interpreter. When a single SDK pins an older major version, the solver stops.</p>
 
   <div class="compare-grid">
     <div class="panel">
@@ -1022,11 +994,11 @@ footer a:hover { color: var(--ink); }
   ╰─▶ project depends on <span class="mv">urllib3>=2.0</span>
       requests==2.28.2 needs <span class="ok">urllib3&lt;1.27</span>
       requirements are unsatisfiable.</pre>
-      <p>Your usual options all hurt:</p>
+      <p>The usual workarounds all carry real cost:</p>
       <ul class="tradeoffs">
         <li><span class="err">×</span><span><strong>Downgrade your app</strong> and give up security fixes, performance, or newer libraries.</span></li>
-        <li><span class="err">×</span><span><strong>Vendor and patch the SDK</strong>, turning a third-party dependency into a fork you maintain forever.</span></li>
-        <li><span class="err">×</span><span><strong>Split into a microservice or subprocess</strong>, adding IPC, serialization, and deployment overhead just to call one function.</span></li>
+        <li><span class="err">×</span><span><strong>Vendor and patch the SDK</strong>, turning a dependency into a fork you have to maintain.</span></li>
+        <li><span class="err">×</span><span><strong>Split it into a subprocess or service</strong>, adding IPC and deployment overhead just to call one function.</span></li>
       </ul>
     </div>
 
@@ -1039,9 +1011,9 @@ footer a:hover { color: var(--ink); }
   private  certifi, charset-normalizer, idna,
            <span class="ok">urllib3 (2.8.0 vs 1.26.20, renamed)</span>
 main synced, 1 of 1 realm installed</pre>
-      <p>Everything stays simple:</p>
+      <p>Everything else stays the same:</p>
       <ul class="tradeoffs">
-        <li><span class="ok">✓</span><span><strong>Zero code changes:</strong> keep writing <code>import requests</code> and <code>import urllib3</code> in your app.</span></li>
+        <li><span class="ok">✓</span><span><strong>Plain imports:</strong> keep writing <code>import requests</code> and <code>import urllib3</code> in your app.</span></li>
         <li><span class="ok">✓</span><span><strong>Built on uv:</strong> <code>uv lock</code>, <code>uv sync</code>, <code>uv run</code>, hashes, and indexes keep working untouched.</span></li>
         <li><span class="ok">✓</span><span><strong>Zero overhead for main:</strong> code outside a realm never passes through subenv's import hook.</span></li>
       </ul>
@@ -1051,9 +1023,8 @@ main synced, 1 of 1 realm installed</pre>
 
 <!-- ==================== 3. MENTAL MODEL ==================== -->
 <section id="mental-model">
-  <span class="eyebrow">Mental model</span>
   <h2>What is a realm?</h2>
-  <p class="lead">A <strong>realm</strong> is not a separate virtualenv or container. It is a small, private slice of packages living inside your existing <code>.venv</code>—containing <em>only</em> what disagrees with your main environment.</p>
+  <p class="lead">A realm lives inside your existing <code>.venv</code> and holds only the packages that disagree with your main environment.</p>
 
   <div class="diagram" aria-label="Diagram of a single Python process with main environment, a realm, and shared packages">
     <div class="diagram-title">
@@ -1133,8 +1104,7 @@ main synced, 1 of 1 realm installed</pre>
 
 <!-- ==================== 4. QUICK START ==================== -->
 <section id="quick-start">
-  <span class="eyebrow">Quick start</span>
-  <h2>Up and running in three steps</h2>
+  <h2>Quick start</h2>
   <p class="lead">Install the CLI as a <code>uv</code> tool, move the conflicting package into a realm, and keep running your project with <code>uv run</code>.</p>
 
   <h3>1. Install subenv</h3>
@@ -1211,11 +1181,10 @@ isolation = "auto"                # auto | in-process</pre>
 
 <!-- ==================== 5. HOW IT WORKS ==================== -->
 <section id="how-it-works">
-  <span class="eyebrow">Under the hood</span>
-  <h2>How it works — Python and compiled code</h2>
-  <p class="lead">Most Python import tricks break the instant a package uses C, Cython, or Rust. subenv isolates <strong>both</strong> layers—so <code>numpy</code>, <code>pandas</code>, <code>scipy</code>, and <code>pydantic</code> work out of the box.</p>
+  <h2>How it works</h2>
+  <p class="lead">Python-only import hooks break as soon as a package loads C, Cython, or Rust code. subenv isolates both layers, so packages like <code>numpy</code>, <code>pandas</code>, <code>scipy</code>, and <code>pydantic</code> run side by side.</p>
 
-  <h3>At sync time (5 steps)</h3>
+  <h3>At sync time</h3>
   <ol class="steps">
     <li>
       <div>
@@ -1226,13 +1195,13 @@ isolation = "auto"                # auto | in-process</pre>
     <li>
       <div>
         <h3>Lock and stage each realm with uv</h3>
-        <p>Each realm is a tiny generated <code>uv</code> project constrained by your main lockfile's versions. <code>uv</code> handles resolution, indexes, hashes, platform markers, and wheel caching, syncing the realm's closure into a staging venv.</p>
+        <p>Each realm is a small generated <code>uv</code> project constrained by your main lockfile's versions. <code>uv</code> handles resolution, indexes, hashes, platform markers, and wheel caching, syncing the realm's closure into a staging venv.</p>
       </div>
     </li>
     <li>
       <div>
         <h3>Compute the minimal split</h3>
-        <p>subenv compares the realm's resolved graph against main. Anything with the same version (and no private dependencies) is <strong>shared</strong> from main; everything else becomes <strong>private</strong>.</p>
+        <p>subenv compares the realm's resolved graph against main. Anything with the same version (and no private dependencies) is shared from main; everything else becomes private.</p>
       </div>
     </li>
     <li>
@@ -1265,8 +1234,8 @@ isolation = "auto"                # auto | in-process</pre>
       <h3>Layer 2: Compiled C, Cython &amp; Rust extensions</h3>
       <p>Compiled extensions bypass Python's <code>__import__</code> and call CPython's C API directly (such as <code>PyImport_ImportModule("numpy.core")</code> or <code>PyCapsule_Import</code>).</p>
       <ul>
-        <li>Before a realm extension initializes, subenv's small stable-ABI C helper patches its import table (<strong>GOT</strong> on Linux, <strong>dyld</strong> symbol pointers on macOS, <strong>IAT</strong> on Windows) to point those C API slots at realm-aware wrappers. Runtime lookups (<code>dlsym</code>, <code>GetProcAddress</code>) and <code>ctypes.pythonapi</code> calls are covered too.</li>
-        <li>Each wrapper checks which file called it and resolves the name in that file's realm—similar to how Node resolves <code>require</code> relative to the caller.</li>
+        <li>Before a realm extension initializes, subenv's small stable-ABI C helper patches its import table (GOT on Linux, dyld symbol pointers on macOS, IAT on Windows) to point those C API slots at realm-aware wrappers. Runtime lookups (<code>dlsym</code>, <code>GetProcAddress</code>) and <code>ctypes.pythonapi</code> calls are covered too.</li>
+        <li>Each wrapper checks which file called it and resolves the name in that file's realm, similar to how Node resolves <code>require</code> relative to the caller.</li>
         <li>Each realm also gets its own nested per-thread dict (<code>PyThreadState_GetDict</code>) so extensions like <code>lxml</code> don't overwrite each other's thread caches.</li>
         <li>After a realm module runs, subenv rewrites stray <code>__module__</code> names and <code>sys.modules</code> entries (common in numpy and Cython) so <code>pickle</code> works and main's imports stay clean.</li>
       </ul>
@@ -1277,12 +1246,11 @@ isolation = "auto"                # auto | in-process</pre>
 
 <!-- ==================== 6. SAFETY / FAIL CLOSED ==================== -->
 <section id="safety">
-  <span class="eyebrow">Safety</span>
-  <h2>Fails closed at sync, not in production</h2>
-  <p class="lead">Dynamic import isolation is only trustworthy if it refuses what it cannot safely isolate. subenv checks every realm at <code>subenv sync</code> time and <strong>blocks</strong> anything unsafe or unknown.</p>
+  <h2>Fails closed at sync</h2>
+  <p class="lead">subenv checks every realm during <code>subenv sync</code> and blocks anything it cannot safely isolate.</p>
 
   <h3>Every CPython C API symbol is classified</h3>
-  <p>A realm's only escape hatches from compiled code are CPython C API functions that reach process-wide registries by name. <code>subenv/capi.py</code> classifies all <strong>2,267</strong> <code>Py*</code> symbols exported across CPython 3.11–3.14 into five verdicts:</p>
+  <p>From compiled code, the only way to reach process-wide Python registries is through CPython's C API. <code>subenv/capi.py</code> classifies all <strong>2,267</strong> <code>Py*</code> symbols exported across CPython 3.11–3.14 into five verdicts:</p>
 
   <div class="scroll"><table>
     <thead><tr><th>Verdict</th><th>Meaning</th><th>Examples</th></tr></thead>
@@ -1295,7 +1263,7 @@ isolation = "auto"                # auto | in-process</pre>
     </tbody>
   </table></div>
 
-  <p class="note">If a future CPython adds an unclassified symbol in a risky family (like <code>PyImport_*</code> or <code>PySys_*</code>), subenv treats it as unknown and refuses the realm rather than guessing. On top of static checks, an automatic <strong>smoke test</strong> launches a throwaway interpreter, imports main's renamed packages and every module in the realm, and verifies zero cross-realm leaks.</p>
+  <p class="note">If a future CPython adds an unclassified symbol in a risky family (like <code>PyImport_*</code> or <code>PySys_*</code>), subenv treats it as unknown and refuses the realm. An automatic smoke test also launches a throwaway interpreter, imports main's renamed packages alongside every module in the realm, and checks for cross-realm leaks.</p>
 
   <h3 style="margin-top: 28px;">What runs in-process vs. what gets blocked</h3>
   <div class="scroll"><table>
@@ -1303,14 +1271,14 @@ isolation = "auto"                # auto | in-process</pre>
     <tbody>
       <tr>
         <td>Pure-Python packages, renamed or not</td>
-        <td>Main and a realm shipping different files under the same shared-library name (e.g., CUDA from <code>nvidia-*</code> wheels)—the OS loader keeps only one per soname / install name / DLL name</td>
+        <td>Main and a realm shipping different files under the same shared-library name (such as CUDA from <code>nvidia-*</code> wheels), since the OS loader keeps one per soname, install name, or DLL name</td>
       </tr>
       <tr>
         <td>Compiled packages that main does not install (they keep their plain names)</td>
         <td>Renamed packages that load colliding symbols into global scope with <code>RTLD_GLOBAL</code></td>
       </tr>
       <tr>
-        <td>Renamed compiled packages—including Cython, pybind11, Rust/PyO3, cffi, numpy, and mypyc</td>
+        <td>Renamed compiled packages, including Cython, pybind11, Rust/PyO3, cffi, numpy, and mypyc</td>
         <td>Compiled realms making C-level imports when the C helper is unavailable or disabled (<code>SUBENV_NO_C_HOOKS=1</code>)</td>
       </tr>
       <tr>
@@ -1323,9 +1291,8 @@ isolation = "auto"                # auto | in-process</pre>
 
 <!-- ==================== 7. TRIED WITH REAL PACKAGES ==================== -->
 <section id="tried-with">
-  <span class="eyebrow">Proven on real stacks</span>
-  <h2>Tested with heavy scientific &amp; compiled packages</h2>
-  <p class="lead">Every pair below was synced with the older major version in a realm next to the latest version in main (Linux, CPython 3.12). Both versions ran side-by-side in one interpreter—computing, raising and catching their own exceptions, and pickling—with zero leaks.</p>
+  <h2>Tested with real packages</h2>
+  <p class="lead">Each pair below was synced with the older major version in a realm next to the newer version in main (Linux, CPython 3.12). Both versions ran in one interpreter (computing, raising and catching their own exceptions, and pickling) with zero leaks.</p>
 
   <div class="scroll"><table>
     <thead>
@@ -1344,9 +1311,8 @@ isolation = "auto"                # auto | in-process</pre>
 
 <!-- ==================== 8. PROCESS-WIDE STATE ==================== -->
 <section id="process-state">
-  <span class="eyebrow">Observability &amp; guards</span>
   <h2>Process-wide state &amp; <code>SUBENV_GUARD</code></h2>
-  <p class="lead">A process has only one set of environment variables, working directory, signal handlers, C locale, exit callbacks, and <code>sys.excepthook</code>. Renaming cannot split OS-level process state—so subenv gives you full visibility and optional runtime enforcement.</p>
+  <p class="lead">A process has one set of environment variables, working directory, signal handlers, C locale, exit callbacks, and <code>sys.excepthook</code>. Renaming cannot split OS-level state, so subenv reports and can guard changes to it.</p>
 
   <div class="grid-2">
     <div class="card tinted">
@@ -1355,12 +1321,12 @@ isolation = "auto"                # auto | in-process</pre>
     </div>
     <div class="card tinted">
       <h3>2. Import snapshot (at sync)</h3>
-      <p>The smoke test snapshots process state before and after importing the realm's packages. Real mutations warn by default—or fail sync when you set <code>process-state = "block"</code> in <code>pyproject.toml</code>.</p>
+      <p>The smoke test snapshots process state before and after importing the realm's packages. Real mutations warn by default, or fail sync when you set <code>process-state = "block"</code> in <code>pyproject.toml</code>.</p>
     </div>
   </div>
 
   <h3 style="margin-top: 26px;">3. Runtime guard (<code>SUBENV_GUARD</code>)</h3>
-  <p>Set <code>SUBENV_GUARD</code> when running your app to monitor or block process-state mutations from realm code—across both C library calls (glibc, libSystem, Windows CRT &amp; Win32) and Python stdlib/audit hooks. Main's own calls pass straight through.</p>
+  <p>Set <code>SUBENV_GUARD</code> when running your app to monitor or block process-state mutations from realm code across both C library calls (glibc, libSystem, Windows CRT &amp; Win32) and Python stdlib/audit hooks. Main's own calls pass straight through.</p>
 
   <div class="scroll"><table>
     <thead><tr><th><code>SUBENV_GUARD</code></th><th>Behavior at runtime</th></tr></thead>
@@ -1375,29 +1341,34 @@ isolation = "auto"                # auto | in-process</pre>
 
 <!-- ==================== 9. BOUNDARIES & PATTERNS ==================== -->
 <section id="boundaries">
-  <span class="eyebrow">Working with realms</span>
   <h2>Boundaries &amp; how to handle them</h2>
-  <p class="lead">subenv is in <strong>alpha</strong> (in-process isolation tier only). Understanding one core rule—<em>type identity</em>—covers almost every edge case you will encounter.</p>
+  <p class="lead">subenv is in alpha (in-process isolation tier only). Most edge cases come down to one rule: type identity.</p>
 
   <div class="callout">
-    <strong>The one rule to remember: renamed classes are distinct classes</strong>
-    An object returned by a realm works in your app by duck typing, attributes, and methods—but <code>isinstance(err, urllib3.exceptions.HTTPError)</code> or <code>except urllib3.exceptions.HTTPError</code> against <em>main's</em> class will not match an error raised by the <em>realm's</em> <code>urllib3</code>.
+    <strong>Renamed classes are distinct classes</strong>
+    An object returned by a realm works in your app by duck typing, attributes, and methods, but <code>isinstance(err, urllib3.exceptions.HTTPError)</code> or <code>except urllib3.exceptions.HTTPError</code> against main's class will not match an error raised by the realm's <code>urllib3</code>.
   </div>
 
-  <p>When you need to catch a realm's exception or check its class explicitly, ask <code>subenv_runtime</code> for that realm's copy of the module:</p>
+  <p>Pass main's class or module to <code>everywhere()</code> to match main and every realm at once, or <code>realm(...).get()</code> for one specific realm. Both are fully typed:</p>
 
   <div class="block has-head">
-    <div class="block-head"><span>app.py — catching an exception from a realm's renamed dependency</span></div>
+    <div class="block-head"><span>app.py: catching exceptions or checking types across realms</span></div>
     <button class="copy" type="button">Copy</button>
 <pre><span class="k">import</span> requests
-<span class="k">import</span> subenv_runtime
+<span class="k">from</span> urllib3.exceptions <span class="k">import</span> HTTPError
+<span class="k">from</span> subenv_runtime <span class="k">import</span> everywhere, realm
 
-realm_urllib3 = subenv_runtime.<span class="f">realm</span>(<span class="s">"legacy"</span>).<span class="f">import_module</span>(<span class="s">"urllib3"</span>)
+LegacyHTTPError = <span class="f">realm</span>(<span class="s">"legacy"</span>).<span class="f">get</span>(HTTPError)  <span class="c"># the realm's class (typed)</span>
 
 <span class="k">try</span>:
     requests.<span class="f">get</span>(<span class="s">"https://example.com"</span>, timeout=2)
-<span class="k">except</span> realm_urllib3.exceptions.HTTPError <span class="k">as</span> exc:
-    <span class="f">print</span>(<span class="s">"Caught from realm:"</span>, exc)</pre>
+<span class="k">except</span> <span class="f">everywhere</span>(HTTPError) <span class="k">as</span> exc:               <span class="c"># main's copy and every realm's</span>
+    <span class="f">print</span>(<span class="s">"Caught:"</span>, exc)</pre>
+  </div>
+
+  <div class="callout">
+    <strong>Editors and type checkers</strong>
+    <code>subenv sync</code> exposes your realms' own-named packages to Pyright, Pylance, mypy, ty, and Jedi so <code>import requests</code> resolves and autocompletes normally. Renamed private copies stay hidden so your code is checked against main's version. Realm names in <code>realm("...")</code> are typed as a <code>Literal</code>, catching typos at edit time.
   </div>
 
   <div class="limit-grid">
@@ -1411,7 +1382,7 @@ realm_urllib3 = subenv_runtime.<span class="f">realm</span>(<span class="s">"leg
     </div>
     <div class="limit-item">
       <h4>Testing &amp; mocking</h4>
-      <p><code>unittest.mock.patch("urllib3...")</code> and warning filters match module names literally—so targeting a renamed realm package requires its realm-qualified name.</p>
+      <p><code>unittest.mock.patch("urllib3...")</code> and warning filters match module names literally, so targeting a renamed realm package requires its realm-qualified name.</p>
     </div>
     <div class="limit-item">
       <h4>Environment flags &amp; platform notes</h4>
@@ -1422,9 +1393,8 @@ realm_urllib3 = subenv_runtime.<span class="f">realm</span>(<span class="s">"leg
 
 <!-- ==================== 10. EXTENDING & CTA ==================== -->
 <section id="extending">
-  <span class="eyebrow">Architecture</span>
-  <h2>Built to extend</h2>
-  <p class="lead">Every axis of subenv is a small registry, so adding a new isolation tier or safety check is an addition rather than a rewrite. Each realm's staging venv already holds its full dependency closure—ready for a future worker-process tier for packages that cannot share a process (like conflicting CUDA builds or <code>singletons</code>).</p>
+  <h2>Extending</h2>
+  <p class="lead">Each axis of subenv is a small registry, so adding a new isolation tier or safety check is a localized addition. Each realm's staging venv already holds its full dependency closure, ready for a future worker-process tier for packages that cannot share a process (like conflicting CUDA builds or <code>singletons</code>).</p>
 
   <div class="scroll"><table>
     <thead><tr><th>Extension point</th><th>Location</th><th>Today</th></tr></thead>
@@ -1438,8 +1408,8 @@ realm_urllib3 = subenv_runtime.<span class="f">realm</span>(<span class="s">"leg
 
   <div class="cta">
     <div>
-      <h2>Ready to unblock your dependency graph?</h2>
-      <p>subenv is open source (MIT). Try it on your ugliest version conflict—and open an issue with what <code>subenv status</code> reports.</p>
+      <h2>Try subenv on a real conflict.</h2>
+      <p>subenv is open source (MIT). Run it on your project and open an issue with what <code>subenv status</code> reports.</p>
       <div class="cta-cmd">
         <code>uv tool install subenv</code>
         <button class="copy" type="button" data-copy="uv tool install subenv">Copy</button>
