@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 import textwrap
 
@@ -38,10 +40,23 @@ def test_requests_on_urllib3_1_next_to_urllib3_2(tmp_path):
     got = run(project, """
         import urllib3, requests
         from requests.adapters import HTTPAdapter
-        realm_urllib3 = __import__("sys").modules["_subenv.legacy.urllib3"]
-        print(urllib3.__version__.split(".")[0], realm_urllib3.__version__.split(".")[0], requests.__version__)
+        from subenv_realms import legacy
+        print(urllib3.__version__.split(".")[0], legacy.urllib3.__version__.split(".")[0], requests.__version__)
     """)
     assert got == "2 1 2.28.2"
+
+    # An editor sees each version where code gets it: SNIMissingWarning is in urllib3 1.26, not 2.x.
+    pyright = shutil.which("pyright")
+    if pyright is not None and subprocess.run([pyright, "--version"], capture_output=True).returncode == 0:
+        (project / "check.py").write_text(
+            "import urllib3\nfrom subenv_realms import legacy\n"
+            "legacy.urllib3.exceptions.SNIMissingWarning\nurllib3.exceptions.SNIMissingWarning\n"
+        )
+        python = project / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        proc = subprocess.run([pyright, "--pythonpath", str(python), "--outputjson", "check.py"],
+                              capture_output=True, text=True, cwd=project)
+        diagnostics = json.loads(proc.stdout)["generalDiagnostics"]
+        assert [d["range"]["start"]["line"] + 1 for d in diagnostics if d["severity"] == "error"] == [4], diagnostics
 
 
 def test_numpy_1_next_to_numpy_2(tmp_path):

@@ -100,9 +100,9 @@ def test_add_sync_and_use(tmp_path):
     project = make_project(tmp_path, ["dep>=2", "helper", "uses-dep", "old-sdk"])
     out = subenv(project, "add", "old-sdk").stdout
     assert "moved old-sdk out of [project.dependencies]" in out
-    assert "realm old-sdk  tier: in-process" in out
+    assert "realm old_sdk  tier: in-process" in out
 
-    state = json.loads((project / ".venv" / "subenv" / "state.json").read_text())["realms"]["old-sdk"]
+    state = json.loads((project / ".venv" / "subenv" / "state.json").read_text())["realms"]["old_sdk"]
     assert state["owners"] == ["old-sdk"]
     assert state["shared"] == ["helper"]
     assert state["qualified"] == ["dep", "uses-dep"]
@@ -121,8 +121,9 @@ def test_add_sync_and_use(tmp_path):
     # Plain uv keeps working: the owner is no longer a project dependency.
     subprocess.run(["uv", "sync", "--project", str(project), "-q"], check=True, env=clean_env())
     assert run(project, "import old_sdk; print(old_sdk.versions()['dep'])") == "1.0"
+    assert run(project, "from subenv_realms import old_sdk; print(old_sdk.dep.VERSION)") == "1.0"
     # The generated realm project resolves against the same local wheels.
-    generated = (project / ".subenv" / "realms" / "old-sdk" / "pyproject.toml").read_text()
+    generated = (project / ".subenv" / "realms" / "old_sdk" / "pyproject.toml").read_text()
     assert 'find-links = ["../../../wheels"]' in generated
     assert '"helper==1.0"' in generated
 
@@ -134,9 +135,9 @@ def test_add_sync_and_use(tmp_path):
     status = subenv(project, "status").stdout
     assert "dep (version differs (main 2.0, realm 1.0), renamed)" in status
 
-    subenv(project, "remove", "old-sdk")
+    subenv(project, "remove", "old_sdk")
     assert "[tool.subenv" not in (project / "pyproject.toml").read_text()
-    assert not (project / ".subenv" / "realms" / "old-sdk").exists()
+    assert not (project / ".subenv" / "realms" / "old_sdk").exists()
     assert not (project / ".venv" / "subenv").exists()
 
 

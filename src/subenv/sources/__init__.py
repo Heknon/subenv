@@ -7,6 +7,7 @@ a failing ``uv lock``) is meant to be another source that writes declared realms
 
 from __future__ import annotations
 
+import keyword
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
@@ -16,7 +17,7 @@ from ..errors import SubenvError
 if TYPE_CHECKING:
     from ..project import Project
 
-_REALM_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_REALM_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
 @dataclass(frozen=True)
@@ -28,15 +29,24 @@ class RealmSpec:
 
     @property
     def key(self) -> str:
-        """Module-safe realm identifier, used in ``_subenv.<key>.<name>``."""
-        key = re.sub(r"\W", "_", self.name.lower())
-        return key if not key[0].isdigit() else f"r_{key}"
+        """The realm's module name: ``subenv_realms.<key>`` and ``_subenv.<key>.<name>``."""
+        return self.name
 
     def validate(self) -> None:
-        if not _REALM_NAME.match(self.name):
-            raise SubenvError(f"realm name {self.name!r} must be letters, digits, '.', '_' or '-'; rename it")
+        if not _REALM_NAME.match(self.name) or keyword.iskeyword(self.name):
+            raise SubenvError(
+                f"realm name {self.name!r} is not a lower-case Python identifier (it is imported as "
+                f"subenv_realms.<name>); rename it to {suggest_realm_name(self.name)!r} in [tool.subenv.realms]"
+            )
         if not self.requires:
             raise SubenvError(f"realm {self.name!r} has no requires; list the packages it should hold")
+
+
+def suggest_realm_name(name: str) -> str:
+    """``Legacy-SDK.v2`` -> ``legacy_sdk_v2``: the closest name ``validate`` accepts."""
+    out = re.sub(r"[^a-z0-9_]", "_", name.lower()) or "realm"
+    out = f"r_{out}" if out[0].isdigit() else out
+    return f"{out}_" if keyword.iskeyword(out) else out
 
 
 class RealmSource(Protocol):
