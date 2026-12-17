@@ -48,7 +48,7 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest, windows-11-arm]
     steps:
       - uses: actions/checkout@v7
-      - uses: pypa/cibuildwheel@v4.3.5
+      - uses: pypa/cibuildwheel@v4.4.0
         env:
           # macos-latest is Apple silicon; it builds the Intel wheel too and tests it under Rosetta.
           CIBW_ARCHS_MACOS: arm64 x86_64
